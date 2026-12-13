@@ -15,7 +15,7 @@ def _validate_object_id(run_id: str):
 
 @router.post("/segment", status_code=202)
 async def segment(run_id: str):
-    """Segment the object in each uploaded image (backdrop model, YOLO fallback)."""
+    """Segment the object in each uploaded image with YOLO11x-seg, merging touching detections."""
     _validate_object_id(run_id)
     return await segmentation_service.run_segmentation(run_id)
 
