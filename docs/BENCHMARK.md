@@ -1,92 +1,73 @@
-# Bricked — Benchmarks, Achievements and Accomplishments
+# Bricked — Benchmarks and Results
 
-> Every number here is measured by the scripts in `benchmark/` against the code on
-> `master`. Raw JSON is in `benchmark/results/`. Architecture details are in
-> [`BRICKED_OVERVIEW.md`](BRICKED_OVERVIEW.md).
->
-> | Column | What it is | Results files |
-> |---|---|---|
-> | **Original** | the code before any benchmark-driven work | `orig*`, `e2e_orig` |
-> | **Alternative** | a class-agnostic backdrop segmenter, evaluated and not shipped — see [Segmenter selection](#segmenter-selection) | `new*`, `e2e_new` |
-> | **Current** | what ships on `master` today | `current*`, `e2e_current` |
->
-> The harness renders synthetic turntable captures, so it measures geometry, colour,
-> packing and performance against exact ground truth. What it cannot measure is segmentation
-> on real photographs — a limit established by measurement, not assumption, and quantified
-> under [Segmenter selection](#segmenter-selection).
+*Every figure in the headline and results tables comes from the committed result JSON in `benchmark/results/`, measured on `master`. Architecture is in [`BRICKED_OVERVIEW.md`](BRICKED_OVERVIEW.md).*
+
+| Column | What it is | Results files |
+|---|---|---|
+| **Original** | the FullyHacks code, before any benchmark-driven work | `orig8`, `orig16`, `e2e_orig` |
+| **Alternative** | a class-agnostic backdrop segmenter (LAB backdrop fit + GrabCut), built and **reverted**; see Segmenter selection | `new8`, `new16`, `e2e_new` |
+| **Current** | what ships on `master` (YOLO11x-seg with merged detections, 80% vote carving, backdrop white balance, 52-colour palette) | `current8`, `current16`, `e2e_current` |
+
+**Only the Original and Current columns describe real states of the shipped pipeline. Never quote an Alternative figure as a result** (0.983 mask IoU, 100% of photos, 0.689 hull IoU, 8.7 s, 6.3 MB, 86×, 0.20 s, 69% bonded, 3.97 studs per brick are all Alternative).
 
 ---
 
 ## Headline numbers
 
-Current code against the original, 8-photo capture, 19 objects with ground truth:
+Current vs Original, 8-photo captures, 19 objects with ground truth:
 
 | Metric | Original | Current | Change |
 |---|---|---|---|
-| **Colour error ΔE (visible surface)** | 20.2 | **12.8** | **−37%** |
-| 3D reconstruction IoU (carved hull) | 0.398 | 0.491 | **+23%** |
+| Brick-colour error ΔE (visible surface) | 20.2 | **12.8** | **−37%** |
+| 3D reconstruction IoU, carved hull (mean) | 0.398 | 0.491 | **+23%** |
+| 3D reconstruction IoU, carved hull (median) | 0.345 | 0.566 | +64% |
 | 3D IoU of final voxel model | 0.374 | 0.458 | +22% |
 | Objects above 0.6 hull IoU (of 19) | 3 | 7 | 2.3× |
 | Objects above 0.5 hull IoU (of 19) | 6 | 12 | 2× |
-| Segmentation mask IoU | 0.779 | 0.854 | +10% |
+| Photos passing segmentation | 72% | 76% | +4 pts |
+| Segmentation mask IoU (passing photos) | 0.779 | 0.854 | +10% |
 | Upload → finished model, via API | 72.6 s | 9.3 s | **7.8× faster** |
 | Slowest run, via API | 139.6 s | 14.5 s | 9.6× faster |
 | Pipeline compute per model | 43.2 s | 9.4 s | 4.6× faster |
 | Voxelization stage | 22.2 s | 0.32 s | **69× faster** |
+| Reconstruction stage | 11.1 s | 3.4 s | 3.3× faster |
 | Point cloud stored per run | 541 MB | 7.5 MB | **72× smaller** |
-| Points stored per run | 5.0 M | 107 k | 47× fewer |
-| `GET /pointcloud` latency | 10.5 s | 0.15 s | 70× faster |
+| Points stored per run | 5.03 M | 107 k | 47× fewer |
+| `GET /pointcloud` latency | 10.5 s | 0.15 s | **70× faster** |
 | `GET /model` payload | 318 kB | 121 kB | 2.6× smaller |
-| Bricks per model | 2,861 | 1,075 | 2.7× fewer |
+| Bricks per model (mean) | 2,861 | 1,075 | 2.7× fewer |
 | Studs per brick | 3.12 | 4.16 | +33% |
 | Bricks bonded to ≥ 2 bricks below | 38% | 75% | +37 pts |
 | LEGO palette | 19 colours | 52 colours | +174% |
 | Neutral lightness levels | 4 | 7 | +75% |
-| Unit tests | 0 | 12 | — |
+| Captures reconstructed | 18 / 19 | 18 / 19 | same (Lantern fails both) |
 
-Every row is a like-for-like run of the same harness over the same 19 objects.
+**Read these two rows carefully:**
+- **Colour error is quantization error,** not accuracy against the true object colour. `evaluate.py` computes the mean CIE76 ΔE between each visible voxel's *sampled* colour and the colour of the brick covering it. It measures how faithfully the brick palette reproduces the reconstructed surface colour; the white-balance and saturation fixes changed the sampled colours themselves, which this metric cannot score against ground truth.
+- **Latency ratios are likely cross-machine.** The methodology names a 4-core Linux cloud VM, and the Original/Alternative captures were rendered with OSMesa (Linux only). The Current results were produced right after commit `eaf9917` made the renderer run on Windows, and `t_upload` jumps from 0.024 s to 0.13 s, which points to a different host. The commit history does not record which machine produced each column. The storage, payload, point-count and stage-structure changes (e.g. voxelization no longer processes 5 M points) are machine-independent; treat the time ratios as order-of-magnitude.
 
 ---
 
 ## Method
 
-- **Dataset:** 19 textured 3D models from the
-  [Khronos glTF sample assets](https://github.com/KhronosGroup/glTF-Sample-Assets):
-  AntiqueCamera, Avocado, BarramundiFish, BoomBox, CesiumMilkTruck, ChairDamaskPurplegold,
-  ChronographWatch, CommercialRefrigerator, DamagedHelmet, Duck, Fox, GlamVelvetSofa,
-  Lantern, MaterialsVariantsShoe, PotOfCoals, SheenChair, SheenWoodLeatherSofa,
-  SpecularSilkPouf, WaterBottle. (ToyCar was excluded: its draped cloth can't be solid-filled
-  into reliable ground truth.)
-- **Captures:** rendered headlessly (pyrender + OSMesa) as turntable photos matching the
-  backend's camera model — 960×720 JPEG, studio backdrop with a lighting gradient, vignette,
-  random per-shot tint and Gaussian sensor noise. Two capture sets: **8 photos** (one ring,
-  152 photos total) and **16 photos** (8 level + 8 from 45° above, 304 photos total).
-- **Ground truth:** per-photo foreground masks from the renderer's depth buffer, and a 64³
-  solid occupancy grid per model (surface rasterized, closed, floor-sealed, flood-filled).
-- **Metrics:**
-  - Segmentation: pass rate; mask IoU vs ground-truth mask.
-  - 3D IoU: prediction and ground truth each normalized to their bounding box and compared
-    on a 64³ grid (hull shell filled before scoring; voxel cells scaled to 1.2:1 brick height).
-  - Studs per brick = voxels ÷ bricks. Bonded share = of bricks resting on something, the
-    share spanning ≥ 2 distinct bricks below. Largest connected build = share of bricks in
-    the biggest stud-connected assembly.
-  - Colour error: mean CIE76 ΔE between each visible voxel's colour and its brick's colour.
-  - Time: single-process CPU wall-clock on a 4-core cloud VM, no GPU.
-- **Harnesses:** `evaluate.py` calls the backend's stage functions directly;
-  `e2e_api.py` drives a live FastAPI + local MongoDB/GridFS server over HTTP.
+- **Dataset:** 19 textured models from the Khronos glTF Sample Assets: AntiqueCamera, Avocado, BarramundiFish, BoomBox, CesiumMilkTruck, ChairDamaskPurplegold, ChronographWatch, CommercialRefrigerator, DamagedHelmet, Duck, Fox, GlamVelvetSofa, Lantern, MaterialsVariantsShoe, PotOfCoals, SheenChair, SheenWoodLeatherSofa, SpecularSilkPouf, WaterBottle (ToyCar excluded: its cloth cannot be solid-filled into reliable ground truth).
+- **Captures:** rendered with pyrender as turntable photos matching the backend's camera model: 960×720 JPEG, studio backdrop with a lighting gradient, vignette, random per-shot tint and Gaussian noise. **8 photos** (one ring, 152 total) and **16 photos** (8 level + 8 from 45° above, 304 total).
+- **Ground truth:** per-photo foreground masks from the depth buffer, and a 64³ solid occupancy grid per model (surface rasterized, closed, floor-sealed, flood-filled).
+- **Metrics:** segmentation pass rate and mask IoU (over photos that pass); 3D IoU with prediction and ground truth each normalized to their bounding box on a 64³ grid (hull filled before scoring; voxels scaled to 1.2:1); studs per brick = voxels ÷ bricks; bonded share = of bricks resting on something, the share spanning ≥ 2 distinct bricks below; largest connected build; colour error as defined above; single-process CPU wall-clock, no GPU.
+- **Harnesses:** `evaluate.py` calls the backend's stage functions directly; `e2e_api.py` drives a live FastAPI + local MongoDB/GridFS server over HTTP.
 
 ---
 
 ## Results — 8-photo capture (19 objects, mean)
 
-| Metric | Original | Alternative | Current |
+| Metric | Original | Alternative (reverted) | Current |
 |---|---|---|---|
 | Captures reconstructed | 18 / 19 | 19 / 19 | 18 / 19 |
 | Photos segmented | 72% | 100% | 76% |
 | Segmentation mask IoU | 0.779 | 0.983 | 0.854 |
-| 3D IoU — carved hull (mean) | 0.398 | 0.689 | 0.491 |
-| 3D IoU — carved hull (median) | 0.345 | 0.689 | 0.566 |
-| 3D IoU — final voxel model | 0.374 | 0.616 | 0.458 |
+| 3D IoU, carved hull (mean) | 0.398 | 0.689 | 0.491 |
+| 3D IoU, carved hull (median) | 0.345 | 0.689 | 0.566 |
+| 3D IoU, final voxel model | 0.374 | 0.616 | 0.458 |
 | Voxels per model | 8,334 | 3,930 | 4,701 |
 | Bricks per model | 2,861 | 934 | 1,075 |
 | Studs per brick | 3.12 | 3.97 | 4.16 |
@@ -100,24 +81,18 @@ Every row is a like-for-like run of the same harness over the same 19 objects.
 | Brick packing time | 0.25 s | 0.07 s | 0.07 s |
 | Pipeline compute time | 43.22 s | 9.13 s | 9.37 s |
 
-Against the original the current code carves a 23% better hull, cuts colour error by 37%,
-packs 33% more studs per brick with nearly twice the structural bonding, and runs 4.6×
-faster overall — voxelization alone is 69× faster. The Alternative column's segmentation
-rows reflect the synthetic-capture bias quantified under
-[Segmenter selection](#segmenter-selection). Brick counts are not strictly comparable with
-the original, whose grid size depended on photo framing while both later versions fix it at
-28 studs, so studs per brick is the fairer packing measure.
+Brick counts are not strictly comparable with the Original, whose grid size depended on photo framing; both later versions fix it at 28 studs, so studs per brick is the fairer packing measure. The Alternative's segmentation and 3D rows reflect the synthetic-capture bias quantified under Segmenter selection.
 
 ## Results — 16-photo two-ring capture (19 objects, mean)
 
-| Metric | Original | Alternative | Current |
+| Metric | Original | Alternative (reverted) | Current |
 |---|---|---|---|
 | Captures reconstructed | 19 / 19 | 19 / 19 | 19 / 19 |
 | Photos segmented | 72% | 100% | 77% |
 | Segmentation mask IoU | 0.827 | 0.983 | 0.842 |
-| 3D IoU — carved hull (mean) | 0.353 | 0.683 | 0.484 |
-| 3D IoU — carved hull (median) | 0.295 | 0.687 | 0.602 |
-| 3D IoU — final voxel model | 0.336 | 0.615 | 0.451 |
+| 3D IoU, carved hull (mean) | 0.353 | 0.683 | 0.484 |
+| 3D IoU, carved hull (median) | 0.295 | 0.687 | 0.602 |
+| 3D IoU, final voxel model | 0.336 | 0.615 | 0.451 |
 | Bricks per model | 2,649 | 918 | 1,057 |
 | Studs per brick | 2.95 | 4.09 | 4.23 |
 | Bricks bonded to ≥ 2 below | 36% | 70% | 75% |
@@ -126,14 +101,11 @@ the original, whose grid size depended on photo framing while both later version
 | Colour error ΔE (visible voxels) | 19.5 | 17.0 | 13.2 |
 | Pipeline compute time | 56.10 s | 14.91 s | 17.22 s |
 
-On this synthetic set every object is already fully visible from a single ring, so the
-second ring costs compute for no IoU gain — the benchmark has no way to reward it. On real
-captures it is what constrains vertical geometry, where a single eye-level ring leaves the
-base of an object under-determined.
+On this synthetic set every object is fully visible from one ring, so the second ring costs compute for no IoU gain; the benchmark cannot reward the vertical constraint it supplies on real captures.
 
 ## Results — end-to-end through the HTTP API (8 photos, 19 runs, mean)
 
-| Metric | Original | Alternative | Current |
+| Metric | Original | Alternative (reverted) | Current |
 |---|---|---|---|
 | Runs completed | 18 / 19 | 19 / 19 | 18 / 19 |
 | `POST /segment` | 9.4 s | 4.0 s | 5.2 s |
@@ -147,47 +119,81 @@ base of an object under-determined.
 | `GET /model` payload | 317,693 B | 102,614 B | 120,650 B |
 | Bricks per model | 2,869 | 936 | 1,071 |
 
-The API-level reconstruction and voxelization speedups are larger than in the direct-call
-benchmark because the original also serialized and re-parsed a ~541 MB JSON point cloud
-through GridFS between those stages.
+The API-level reconstruction and voxelization speedups exceed the direct-call ones because the Original also serialized and re-parsed a ~541 MB JSON point cloud through GridFS between those stages.
 
-## Per-object results (8 photos)
+## Per-object results (8 photos, Original → Current)
 
-| Object | Photos segmented (before → after) | Hull IoU (before → after) | Bricks (before → after) | API time, s (before → after) |
+| Object | Photos segmented | Hull IoU | Bricks | API time, s |
 |---|---|---|---|---|
-| AntiqueCamera | 50% → 100% | 0.04 → 0.74 | 6,541 → 484 | 139.6 → 6.6 |
-| Avocado | 88% → 100% | 0.59 → 0.85 | 1,292 → 1,015 | 39.9 → 9.1 |
-| BarramundiFish | 100% → 100% | 0.19 → 0.78 | 1,170 → 220 | 34.5 → 7.6 |
-| BoomBox | 62% → 100% | 0.70 → 0.54 | 5,298 → 2,039 | 135.6 → 9.6 |
-| CesiumMilkTruck | 75% → 100% | 0.37 → 0.78 | 4,515 → 947 | 100.0 → 8.8 |
-| ChairDamaskPurplegold | 88% → 100% | 0.31 → 0.64 | 2,445 → 1,161 | 57.5 → 8.7 |
-| ChronographWatch | 50% → 100% | 0.23 → 0.32 | 4,396 → 986 | 95.7 → 9.7 |
-| CommercialRefrigerator | 38% → 100% | 0.59 → 0.86 | 2,256 → 1,230 | 50.5 → 9.2 |
-| DamagedHelmet | 62% → 100% | 0.49 → 0.79 | 5,455 → 1,687 | 114.7 → 10.6 |
-| Duck | 100% → 100% | 0.67 → 0.68 | 2,137 → 1,239 | 79.5 → 9.5 |
-| Fox | 50% → 100% | 0.14 → 0.79 | 1,326 → 252 | 31.4 → 7.4 |
-| GlamVelvetSofa | 75% → 100% | 0.27 → 0.69 | 1,290 → 477 | 42.2 → 7.8 |
-| Lantern | 12% → 100% | failed → 0.67 | failed → 237 | failed → 6.7 |
-| MaterialsVariantsShoe | 38% → 100% | 0.17 → 0.48 | 1,275 → 458 | 30.9 → 7.7 |
-| PotOfCoals | 100% → 100% | 0.70 → 0.69 | 4,253 → 1,654 | 120.0 → 11.8 |
-| SheenChair | 100% → 100% | 0.32 → 0.63 | 2,589 → 1,069 | 51.9 → 9.0 |
-| SheenWoodLeatherSofa | 88% → 100% | 0.30 → 0.67 | 1,590 → 547 | 59.1 → 8.0 |
-| SpecularSilkPouf | 100% → 100% | 0.60 → 0.59 | 1,885 → 1,128 | 71.6 → 9.6 |
-| WaterBottle | 100% → 100% | 0.47 → 0.91 | 1,786 → 910 | 51.9 → 7.9 |
+| AntiqueCamera | 50% → 25% | 0.04 → 0.05 | 6,541 → 1,882 | 139.6 → 14.5 |
+| Avocado | 88% → 100% | 0.59 → 0.79 | 1,292 → 1,118 | 39.9 → 8.6 |
+| BarramundiFish | 100% → 100% | 0.19 → 0.62 | 1,170 → 306 | 34.5 → 7.3 |
+| BoomBox | 62% → 88% | 0.70 → 0.23 | 5,298 → 737 | 135.6 → 10.1 |
+| CesiumMilkTruck | 75% → 100% | 0.37 → 0.72 | 4,515 → 1,035 | 100.0 → 10.0 |
+| ChairDamaskPurplegold | 88% → 100% | 0.31 → 0.22 | 2,445 → 493 | 57.5 → 7.9 |
+| ChronographWatch | 50% → 62% | 0.23 → 0.22 | 4,396 → 1,167 | 95.7 → 11.1 |
+| CommercialRefrigerator | 38% → 62% | 0.59 → 0.60 | 2,256 → 2,178 | 50.5 → 9.1 |
+| DamagedHelmet | 62% → 62% | 0.49 → 0.60 | 5,455 → 1,969 | 114.7 → 11.1 |
+| Duck | 100% → 100% | 0.67 → 0.65 | 2,137 → 1,330 | 79.5 → 10.0 |
+| Fox | 50% → 100% | 0.14 → 0.67 | 1,326 → 318 | 31.4 → 6.7 |
+| GlamVelvetSofa | 75% → 88% | 0.27 → 0.51 | 1,290 → 568 | 42.2 → 8.5 |
+| Lantern | 12% → 0% | failed → failed | failed → failed | failed → failed |
+| MaterialsVariantsShoe | 38% → 38% | 0.17 → 0.37 | 1,275 → 546 | 31.0 → 7.5 |
+| PotOfCoals | 100% → 100% | 0.70 → 0.68 | 4,253 → 1,693 | 120.0 → 10.6 |
+| SheenChair | 100% → 62% | 0.32 → 0.24 | 2,589 → 527 | 51.9 → 7.9 |
+| SheenWoodLeatherSofa | 88% → 100% | 0.30 → 0.60 | 1,590 → 708 | 59.2 → 8.9 |
+| SpecularSilkPouf | 100% → 62% | 0.60 → 0.53 | 1,885 → 1,332 | 71.6 → 10.6 |
+| WaterBottle | 100% → 100% | 0.47 → 0.53 | 1,786 → 1,449 | 51.9 → 7.4 |
 
-Hull IoU improved on 16 of 19 objects (largest gains: AntiqueCamera +0.70, Fox +0.65,
-BarramundiFish +0.59). It fell on BoomBox (0.70 → 0.54) and was flat on PotOfCoals and
-SpecularSilkPouf. The one object the old pipeline could not reconstruct (Lantern) now
-reconstructs at 0.67.
+Of the 18 objects both versions reconstruct, hull IoU rose by more than 0.02 on 9 (largest: Fox +0.53, BarramundiFish +0.43, CesiumMilkTruck +0.35), was within ±0.02 on 3, and fell by more than 0.02 on 6 (BoomBox 0.70 → 0.23, SheenChair, ChairDamaskPurplegold, SpecularSilkPouf, and small drops on Duck and PotOfCoals). Lantern fails in both: no photo passes segmentation. These are COCO-trained-detector failures on non-COCO renders as much as reconstruction effects; the segmentation column shows which.
 
 ---
 
-## Ablations and tuning (what each decision was based on)
+<a id="segmenter-selection"></a>
+## Segmenter selection (why the 0.983 candidate was reverted)
 
-**Silhouette normalization × camera convention** (perfect masks, 128³ grid, 20 objects,
-mean hull IoU):
+On the synthetic captures, the class-agnostic backdrop segmenter scored far higher than the detector (measured 2026-09-24, 160 photos):
 
-| Normalization | Old camera axes | Corrected camera axes |
+| Segmenter | Mask IoU | Photos with no detection |
+|---|---|---|
+| YOLO11x-seg + CLAHE/unsharp | 0.559 | 41 / 160 |
+| YOLO11x-seg, full-res masks | 0.560 | 41 / 160 |
+| YOLO11x-seg, no pre-processing | 0.600 | 38 / 160 |
+| Backdrop model + GrabCut | 0.983 | 0 / 160 |
+
+(These are early, pre-merge YOLO configurations; the shipped detector with touching-mask merging scores 0.854 on passing photos.)
+
+The result did not transfer. On 16 real photographs of one object on a domestic backdrop (`TestImageSet/`):
+
+| | Synthetic captures | Real photographs |
+|---|---|---|
+| Photos the backdrop model accepted | 160 / 160 (100%) | **6 / 16 (38%)** |
+| Border residual vs the 4.0 cutoff | well clear | **3.42–4.00, every one marginal** |
+| Mean mask area where it engaged | matches ground truth | **21.6% of frame** |
+| Mean mask area from the detector | — | **11.3% of frame** |
+
+A rendered studio backdrop is a smooth quadratic with no cast shadow, so the model fits it exactly. A real backdrop is not: the fit lands at the edge of its own threshold, and where it engages it claims about twice the frame (the cast shadow read as foreground).
+
+Visual-hull carving intersects silhouettes across views, so it depends on **cross-view consistency** more than per-image accuracy. Mixing two segmenters that disagree by 2× on a threshold that flips between shots also corrupts the shared crop window:
+
+| Mask area across 16 views of one object | Range | Std dev |
+|---|---|---|
+| Mixed backdrop/detector segmentation | 12.9 pts | 5.0 |
+| **Single segmenter (shipped)** | **1.5 pts** | **0.4** |
+
+**12× more consistent view to view**, which is the property the carver consumes. The shipped pipeline uses YOLO11x-seg on every frame with touching detections merged.
+
+*Provenance:* the 16 photos are committed; the real-photo numbers above are recorded here and in commit `334eff0`, but no script or result JSON for this measurement is committed, so it cannot be re-run from the repo as-is.
+
+---
+
+## Tuning history (measured 2026-09-24 on intermediate code)
+
+These ablations drove the design but were measured before later changes (the vote threshold has since moved from 100% to 80%, and the packer ablations ran on voxels from the reverted segmenter). Use them to explain decisions, not as current figures.
+
+**Silhouette normalization × camera convention** (perfect masks, 128³ grid, mean hull IoU):
+
+| Normalization | Old camera axes | Corrected axes |
 |---|---|---|
 | Per-view crop (original) | 0.424 | 0.480 |
 | Shared scale, per-view centre | 0.463 | 0.506 |
@@ -197,69 +203,17 @@ mean hull IoU):
 
 | Thin-part opening | Vote threshold | Dilation | Mean IoU |
 |---|---|---|---|
-| 3 px (original) | 75% of views | 2 px | 0.530 |
+| 3 px (original) | 75% | 2 px | 0.530 |
 | 3 px | 100% | 2 px | 0.634 |
 | 0 px | 75% | 2 px | 0.540 |
-| 0 px (chosen) | 100% (chosen) | 2 px (chosen) | 0.673–0.676 |
+| 0 px | 100% | 2 px | 0.673–0.676 |
 | 0 px | 100% | 0 px | 0.642 |
 
-<a id="segmenter-selection"></a>
-**Segmenter selection.** On the synthetic captures, a class-agnostic segmenter — a quadratic
-CIE-LAB colour surface fitted to the image border, refined with GrabCut — scores far higher
-than the detector:
+The shipped rule is 0 px opening, **80%** vote, 2 px dilation, plus a 2-view concavity veto. On the analytic elongated-box unit test, 80% scores 0.758 IoU versus 0.842 at 100%; the trade was made to tolerate camera-model error on real captures, and it has not been re-measured on the synthetic set at 100% since.
 
-| Segmenter | Mask IoU | Photos with no detection |
-|---|---|---|
-| YOLO11x-seg + CLAHE/unsharp | 0.559 | 41 / 160 |
-| YOLO11x-seg, full-res masks | 0.560 | 41 / 160 |
-| YOLO11x-seg, no pre-processing | 0.600 | 38 / 160 |
-| Backdrop model + GrabCut | 0.983 | 0 / 160 |
+**Voxel stage:** without statistical outlier removal voxel IoU 0.587 → 0.616 (outlier removal stripped thin parts); Gaussian σ 0.2 → 0.5 / 0.8 left IoU flat (0.604 / 0.604 / 0.596); k-means 6 → 8 / 10 colours lowered ΔE 17.05 → 16.65 / 16.33 at the cost of more bricks (1,207 → 1,245 / 1,270).
 
-That result does not transfer, and measuring why is the more useful finding. Run against 16
-real photographs of one object on a domestic backdrop:
-
-| | Synthetic captures | Real photographs |
-|---|---|---|
-| Photos the backdrop model accepted | 160 / 160 (100%) | **6 / 16 (38%)** |
-| Border residual MAD vs the 4.0 cutoff | well clear | **3.42 – 4.00, every one marginal** |
-| Mean mask area where it engaged | matches ground truth | **21.6% of frame** |
-| Mean mask area from the detector | — | **11.3% of frame** |
-
-A rendered studio backdrop *is* a smooth quadratic with no cast shadow, so the model fits it
-exactly and engages on every frame. A real backdrop is not: the fit degrades to the edge of
-its own acceptance threshold, and where it does engage it claims roughly twice the frame —
-the object's cast shadow read as foreground.
-
-The consequence is specific to visual hull carving, which intersects silhouettes across views
-and therefore depends on **cross-view consistency** rather than per-image accuracy. Mixing two
-segmenters that disagree by 2× on the same object, on a threshold that flips between shots,
-also corrupts the shared crop window, which is derived from the union of all silhouette boxes:
-
-| Mask area across 16 views of one object | Range | Std dev |
-|---|---|---|
-| Mixed backdrop/detector segmentation | 12.9 pts | 5.0 |
-| **Single-segmenter (shipped)** | **1.5 pts** | **0.4** |
-
-**12× more consistent view to view**, which is the property the carver actually consumes.
-The shipped pipeline therefore uses YOLO11x-seg for every frame, with touching detections
-merged so parts the detector reports separately (a straw in a cup, a handle) are kept.
-
-The wider lesson is one the benchmark was built to expose: a metric can be measured correctly
-and still select the wrong design, when the test distribution flatters one candidate. Per-image
-mask IoU on synthetic backdrops was the wrong objective; cross-view consistency on real
-captures was the right one.
-
-**Voxel stage** (cached hulls, 19 objects; the σ and k-means rows were measured before
-stud sizing was added, the outlier-removal rows after):
-
-| Variant | Voxel IoU | Bricks | Bonded |
-|---|---|---|---|
-| With statistical outlier removal | 0.587 | 913 | 67.2% |
-| Without (chosen) | 0.616 | 936 | 68.8% |
-| Gaussian σ 0.2 → 0.5 / 0.8 | 0.604 → 0.604 / 0.596 | — | — |
-| k-means colours 6 → 8 / 10 | ΔE 17.05 → 16.65 / 16.33 | 1,207 → 1,245 / 1,270 | — |
-
-**Brick packer** (same voxels, 19 objects, mean):
+**Brick packer** (same voxels, 19 objects):
 
 | Packer | Bricks | Studs per brick | Bonded to ≥ 2 below |
 |---|---|---|---|
@@ -268,135 +222,60 @@ stud sizing was added, the outlier-removal rows after):
 | + interior cells as colour wildcards, bond weight 0 | 848 | 3.96 | 63.6% |
 | + wildcards and bond weight 3.0 (chosen) | 851 | 3.96 | 67.9% |
 
-Interior wildcards alone removed 30% of bricks. (End-to-end, versus the original
-single-orientation packer: studs per brick 3.12 → 3.97, bonded 38% → 69%.)
+Interior wildcards alone removed 30% of bricks.
+
+**Palette expansion (commit `7552be0`):** 36 → 52 colours; candidates scored against the existing palette, 5 rejected as perceptually redundant; the neutral ramp went from 4 lightness levels to 7 (largest gap 104 → 81 L units). Mean LAB quantization error fell 12.3% over random colours and 25.7% over a grey ramp. (The 19 → 36 step came on 2026-09-24.)
 
 ---
 
-## Performance engineering
+## Performance engineering (current code)
 
-- **Early-exit carving:** each view projects only voxels still in the running; with strict
-  intersection most of the 16.7 M-voxel grid is eliminated after one or two views.
-  Reconstruction 11.1 s → 3.9 s (2.8×).
-- **Surface-only storage:** only the hull shell is serialized; the voxel stage re-fills it.
-  Point cloud 5.0 M → 90 k points, 541 MB → 6.3 MB per run.
-- **Voxelization 72× faster** (22.2 s → 0.31 s): no outlier removal on millions of points,
-  a far smaller input cloud, and a single distance-transform colour fill instead of
-  per-voxel neighbour search.
-- **Segmentation 1.7× faster** (9.7 s → 5.6 s per 8 photos): a single merged YOLO pass
-  replaces the original's repeated low-confidence retries.
+- **Early-exit carving:** each view projects only voxels still in the running, so most of the 16.7 M-voxel grid is gone after a view or two. Reconstruction 11.1 s → 3.4 s.
+- **Surface-only storage:** only the hull shell is serialized and the voxel stage refills it. 5.03 M → 107 k points, 541 MB → 7.5 MB per run, `GET /pointcloud` 10.5 s → 0.15 s.
+- **Voxelization 69× faster** (22.2 s → 0.32 s): a far smaller input cloud, no outlier removal over millions of points, and one distance-transform colour fill in place of per-voxel neighbour search.
+- **Segmentation 1.7× faster** (9.7 s → 5.6 s per 8 photos), within the cross-machine caveat above.
 
 ---
 
-## Bugs found and fixed through the benchmark
-
-1. **Segmentation kept only the single largest mask**, so a part the detector reported
-   separately — a straw in a cup, a handle — was amputated before reconstruction → merge
-   detections whose boxes touch the primary one.
-2. **Per-view silhouette rescaling** gave every view a different scale → one shared crop.
-3. **Camera basis inverted image *y*** relative to pixel coordinates → corrected axes.
-4. **Skipped photos shifted later bearings** → bearings from upload position.
-5. **Two-ring capture recommended by the UI was treated as one ring** → two-ring pose model.
-6. **`OPEN_ITERS = 0` eroded the entire voxel grid on every run** (SciPy treats
-   `iterations < 1` as "until stable"), silently falling back → opening skipped at 0.
-7. **Statistical outlier removal stripped real thin geometry** → removed.
-8. **Cubic voxels built models 20% too tall; model size depended on framing** →
-   1.2:1 brick-proportioned cells, fixed 28-stud span.
-9. **Brick packer:** single orientation, colour noise fragmenting hidden interiors, and
-   identical layer layouts forming vertical seams → both orientations, wildcard interiors,
-   bond-aware staggered layers.
-10. **`tlsCAFile` always passed**, forcing TLS so the documented default local MongoDB could
-    never connect → TLS only for TLS URIs.
-11. **Full solid hull stored as a 541 MB JSON point cloud per run** → surface-only storage.
-
----
-
-## Achievements and accomplishments (source list for resume tailoring)
+## Summary of results (current figures only)
 
 **Measurement and evaluation**
-- Built the ground-truth benchmark first — 19 textured glTF assets, headless turntable
-  rendering, 64³ solid occupancy ground truth, per-photo masks — then kept or rejected every
-  subsequent change on measured IoU, brick structure, colour error and latency.
-- Ran parameter sweeps over normalization mode, vote threshold, silhouette dilation, opening
-  radius, Gaussian sigma and palette size rather than tuning by eye.
-- Caught a benchmark-validity failure: a candidate segmenter scoring 0.983 mask IoU on
-  synthetic captures engaged on only 38% of real photographs and claimed ~2× the frame where
-  it did, because rendered backdrops are smooth by construction. Diagnosed, quantified and
-  documented rather than shipped.
+- Built a ground-truth benchmark (19 glTF assets, headless turntable rendering, 64³ solid ground truth, per-photo masks, HTTP harness) and kept or rejected changes on measured IoU, brick structure, colour error and latency.
+- Caught a benchmark-validity failure: a segmenter scoring 0.983 mask IoU on synthetic captures engaged on only 6 of 16 real photographs (38%) and claimed about 2× the frame where it did; reverted it and chose the detector for cross-view consistency (mask-area spread across 16 views cut 12×, std dev 5.0 → 0.4).
 
 **Project scope**
-- Built Bricked, a full-stack photo-to-LEGO pipeline (FastAPI, MongoDB/GridFS, Motor, OpenCV,
-  Open3D, SciPy, Ultralytics YOLO11, React 19, Vite, Tailwind, Three.js) that turns 8–16
-  photos of an object into a buildable brick model and parts list.
-- Implemented silhouette-based 3D reconstruction (visual hull / space carving over a 256³,
-  16.7 M-voxel grid) from first principles in NumPy — camera model, projection, analytic
-  focal length, chunked memory-bounded carving — with no calibration step.
-- Designed a 5-stage async pipeline with a MongoDB state machine (409 on out-of-order stages,
-  per-stage timestamps, failure capture) and GridFS storage for all binary/bulk artifacts.
-- Built three Three.js viewers (point cloud, voxels, bricks) using `InstancedMesh` so a
-  multi-hundred-brick model renders in one draw call, with leak-free WebGL teardown.
+- Full-stack photo-to-LEGO pipeline (FastAPI, MongoDB/GridFS, Motor, OpenCV, Open3D, SciPy, Ultralytics YOLO11, React 19, Vite, Tailwind, Three.js) turning 4–16 photos into a buildable brick model and parts list.
+- Visual-hull reconstruction over a 256³ (16.7 M-voxel) grid from first principles in NumPy (camera model, projection, analytic focal length, chunked early-exit carving) with no calibration step.
+- Five-stage async pipeline over a MongoDB state machine (409 on out-of-order stages, per-stage timestamps, failure capture) with GridFS for every binary or bulk artifact.
+- Three Three.js viewers using `InstancedMesh`, so a model renders in one draw call, with leak-free WebGL teardown.
 
 **Accuracy**
-- Raised 3D reconstruction accuracy 23% (0.398 → 0.491 mean hull IoU) on a 19-object
-  ground-truth benchmark; objects above 0.6 IoU went from 3 to 7, above 0.5 from 6 to 12.
-- Cut colour error 37% (ΔE 20.2 → 12.8) by diagnosing three compounding defects from a real
-  run's data: a saturation boost applied twice with an unconditional floor lift that gave
-  zero-saturation pixels a hue, no white-balance stage at all, and a nearest-colour search
-  that weighted lightness equally with chroma so neutral grey matched Dark Tan over Dark
-  Stone Gray.
-- Estimated the illuminant from the backdrop rather than the object, after measuring that an
-  object-based estimate neutralises a genuinely monochrome object — a red object leads any
-  grey-world estimator to conclude the light is red.
-- Expanded the LEGO palette 19 → 52 real colours, scoring candidates against the existing
-  set and rejecting 5 as perceptually redundant; the neutral ramp went from 4 lightness
-  levels to 7, cutting grey-ramp quantization error 26%.
-- Fixed silhouette-scale, camera-axis and view-bearing bugs in the carver and added
-  two-ring (level + overhead) capture support; hull IoU on 16-photo captures 0.353 → 0.484.
-- Identified that per-image mask IoU on synthetic backdrops was selecting the wrong
-  segmenter, and replaced it with cross-view consistency measured on real photographs:
-  mask-area spread across views cut 12× (std dev 5.0 → 0.4), the property silhouette
-  intersection actually depends on.
+- Hull IoU +23% (0.398 → 0.491 mean, median 0.345 → 0.566); objects above 0.5 IoU 6 → 12, above 0.6 3 → 7.
+- Brick-colour quantization error −37% (ΔE 20.2 → 12.8) after diagnosing three compounding defects from a real run's voxel data (R−B of +65 on a neutral shoe): a doubled saturation boost with a floor lift, no white balance, and nearest-colour search weighting lightness equally with chroma (neutral grey matched Dark Tan over Dark Stone Gray).
+- White balance estimated from the backdrop, after recognising that an object-based estimate neutralises a monochrome object.
+- Palette 19 → 52 real colours; neutral ramp 4 → 7 levels; grey-ramp quantization error −25.7%.
+- Fixed silhouette-scale, camera-axis and view-bearing bugs and added two-ring capture support (16-photo hull IoU 0.353 → 0.484).
+- Merged touching YOLO detections so parts reported separately survive (mask IoU 0.779 → 0.854 on passing photos, photos passing 72% → 76%).
 
 **Performance**
-- Cut upload-to-model latency 7.8× (72.6 s → 9.3 s) and worst case 9.6× (139.6 s → 14.5 s)
-  on CPU.
-- Reduced per-run storage 86× (541 MB → 6.3 MB) with surface-only point clouds, and point-cloud
-  API latency 52× (10.5 s → 0.20 s).
-- Sped up voxelization 72× (22.2 s → 0.31 s) and reconstruction 2.8× via early-exit carving.
+- Upload → model 72.6 s → 9.3 s (7.8×), worst case 139.6 s → 14.5 s (9.6×), on CPU (time ratios likely cross-machine; see caveat).
+- Per-run storage 541 MB → 7.5 MB (72×); `GET /pointcloud` 10.5 s → 0.15 s (70×).
+- Voxelization 22.2 s → 0.32 s (69×); reconstruction 11.1 s → 3.4 s (3.3×).
 
 **Buildability**
-- Rewrote the brick packer (both orientations, colour-wildcard interiors, bond-aware
-  staggered layers): 27% more studs per brick and bonded bricks up from 38% to 69%.
-- Made models physically proportioned (1.2:1 brick height) and consistently sized
-  (28-stud span); expanded the palette to 36 real LEGO colours, cutting colour error 15%.
+- Rewrote the packer (both orientations, colour-wildcard interiors, bond-aware staggered layers): studs per brick 3.12 → 4.16 (+33%), bonded bricks 38% → 75%.
+- Brick-proportioned (1.2:1) voxels at a fixed 28-stud span.
 
 **Quality and tooling**
-- Built a benchmark suite: headless turntable renderer with exact ground truth, per-stage
-  evaluator (IoU, structure, colour, timing), HTTP end-to-end harness and before/after
-  reporting; used it to find and fix 11 defects and to tune 7 parameters by ablation.
-- Added 12 unit tests covering camera geometry, pose assignment, carving accuracy,
-  segmentation, voxelization and packing invariants.
-- Fixed a MongoDB TLS configuration bug that blocked all local-database deployments.
+- Found and fixed 12 defects through the benchmark (listed in [`BRICKED_OVERVIEW.md`](BRICKED_OVERVIEW.md#defects-found-and-fixed-through-the-benchmark)).
+- 15 unit tests covering carving, detection merging, the quality gate, white balance, colour matching, voxelization and packing, all passing in GitHub Actions CI on every push.
+- Fixed a MongoDB TLS bug that blocked every local-database deployment.
 
 ---
 
 ## Scope of measurement
 
-What this harness establishes, and what it leaves to real captures:
-
-- **Measured against exact ground truth:** hull and voxel IoU, colour error, brick counts,
-  studs per brick, structural bonding, connectivity, per-stage latency, payload and storage
-  size. Renders supply a 64³ solid occupancy grid and per-photo masks, so these carry no
-  labelling error.
-- **Established by separate measurement on real photographs:** segmentation behaviour, in
-  [Segmenter selection](#segmenter-selection). Synthetic backdrops are smooth by
-  construction, so per-image mask scores on them do not predict real-capture behaviour; the
-  cross-view consistency figures do.
-- **Not modelled by the renderer:** lens distortion, motion blur and camera drift. Captures
-  do include backdrop gradients, vignetting, per-shot tint and sensor noise.
-- **Two-ring captures** score level with single-ring on this set, for the reason given above:
-  synthetic objects are fully visible from one ring, so the benchmark cannot reward the
-  vertical constraint the second ring supplies on real captures.
-
-Every figure in this document is reproducible from `benchmark/` against the committed result
-JSON; nothing is estimated or extrapolated.
+- **Against exact ground truth (synthetic):** hull and voxel IoU, brick counts, studs per brick, bonding, connectivity, per-stage latency, payload and storage size, colour quantization error.
+- **On real photographs:** only the segmenter decision (16 photos of one object). 3D accuracy on real captures is unmeasured.
+- **Not modelled by the renderer:** lens distortion, cast shadows, motion blur, camera drift.
+- **Machine:** see the latency caveat under Headline numbers.
