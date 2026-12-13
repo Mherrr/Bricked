@@ -268,7 +268,7 @@ Interior wildcards alone removed 30% of bricks.
 
 **Quality and tooling**
 - Found and fixed 12 defects through the benchmark (listed in [`BRICKED_OVERVIEW.md`](BRICKED_OVERVIEW.md#defects-found-and-fixed-through-the-benchmark)).
-- Wrote 12 unit tests; **8 pass on master** (3 still target the reverted segmenter, 1 hull-accuracy assertion fails at the 80% vote threshold).
+- 15 unit tests covering carving, detection merging, the quality gate, white balance, colour matching, voxelization and packing, all passing in GitHub Actions CI on every push.
 - Fixed a MongoDB TLS bug that blocked every local-database deployment.
 
 ---

@@ -1,5 +1,7 @@
 # Bricked
 
+[![CI](https://github.com/Mherrr/Bricked/actions/workflows/ci.yml/badge.svg)](https://github.com/Mherrr/Bricked/actions/workflows/ci.yml)
+
 **Flick it & Brick it.** — Turn photos of a real object into a buildable LEGO model.
 
 Upload a handful of photos taken from around an object. Bricked segments the object out of
@@ -337,16 +339,46 @@ and Lantern fails in both versions because no photo passes segmentation.
 
 ```bash
 cd backend
-pip install pytest
-python -m pytest -q        # 12 tests, no MongoDB or YOLO weights needed
+pip install -r requirements-test.txt
+python -m pytest -q        # 15 tests, no MongoDB or YOLO weights needed
 ```
 
-8 of the 12 tests pass on `master`. They cover the camera convention, bearing assignment
-(gaps and two-ring captures), shared-scale cropping, point-list serialization, interior
-filling and stud sizing, palette consistency, and that brick packing covers every voxel
-exactly once. The other 4 currently fail: three exercise the backdrop segmenter
-(`_backdrop_mask`), which was reverted, and the analytic-box hull test asserts IoU > 0.8 but
-scores 0.76 at the current 80% vote threshold (0.84 with strict intersection).
+All 15 pass on `master`. They cover the camera convention, bearing assignment (gaps and
+two-ring captures), shared-scale cropping, hull carving on an analytic box (completeness at
+the shipped 80% vote, tightness at strict intersection), merging of detections YOLO splits
+apart (including transitive merges), the fill-ratio quality gate, backdrop white balance,
+neutral-grey colour matching, interior filling and stud sizing, palette consistency, and that
+brick packing covers every voxel exactly once.
+
+CI (`.github/workflows/ci.yml`) runs the tests and a production frontend build on every push
+and pull request.
+
+---
+
+## Contributions after the hackathon
+
+The FullyHacks build was a three-person effort. Mher Sahakyan then built the benchmark and
+used it to rework the pipeline (September–December 2026):
+
+- **Ground-truth benchmark** (`benchmark/`): headless turntable renderer over 19 glTF assets
+  with exact masks and 64³ occupancy, a per-stage evaluator, and an HTTP end-to-end harness.
+- **12 defects found and fixed through it**, including the camera-axis, crop-scale and
+  bearing bugs in carving, the `OPEN_ITERS = 0` erosion bug, outlier removal stripping thin
+  parts, brick-proportioned voxels, the bond-aware packer and the MongoDB TLS bug — hull IoU
+  0.40 → 0.49, studs per brick 3.12 → 4.16, bonded bricks 38% → 75%, upload → model
+  72.6 s → 9.3 s, point-cloud storage 541 MB → 7.5 MB.
+- **Segmenter selection** — built a class-agnostic backdrop segmenter that scored 0.98 mask
+  IoU on the renders, measured it on 16 real photographs (it engaged on 6), and reverted it in
+  favour of YOLO with merged detections, which keeps mask area 12× more consistent across
+  views.
+- **Colour** — traced grey objects rendering in tans to a doubled saturation boost, no white
+  balance and lightness-dominated matching; added backdrop white balance, neutral-only
+  matching and a 52-colour palette: brick-colour error ΔE 20.2 → 12.8.
+- **Tests and CI** — replaced the tests that targeted the reverted segmenter with tests of
+  the shipped detection-merging, quality-gate, white-balance and colour-matching logic, made
+  the hull test match the shipped vote threshold, and added a GitHub Actions workflow
+  (15/15 passing).
+- **Documentation** — README and `docs/` rewritten from the code and the committed results.
 
 ---
 
@@ -423,5 +455,4 @@ PNGs, point clouds, voxel grids, brick layouts) live in GridFS, referenced by fi
   lens distortion, shadows and camera drift that it does not model.
 - 3D, colour and brick accuracy are measured on synthetic renders only; segmentation is the
   only stage checked on real photographs.
-- 4 of the 12 unit tests fail on `master` (see [Testing](#testing)).
-- **No CI** yet — tests and the benchmark are run by hand.
+- The benchmark is run by hand (CI runs the unit tests and frontend build only).

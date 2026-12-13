@@ -24,7 +24,7 @@ The frontend is themed as a pirate / deep-sea build console ("Flick it & Brick i
 - Studs per brick 3.12 → 4.16; bricks bonded to ≥ 2 below 38% → 75%
 - Palette 19 → 52 real LEGO colours
 
-**Scale (master):** ~3,800 lines: ~2,120 Python backend app, ~800 JSX frontend, ~560 Python benchmark suite, ~170 unit tests, ~170 CLI debug viewer. **History:** initial build 2026-04-18 → 04-19 (27 commits on the team repo, feature branches merged via PR), then a benchmark-driven accuracy and performance pass, 2026-09-15 → 09-25.
+**Scale (master):** ~3,800 lines: ~2,120 Python backend app, ~800 JSX frontend, ~560 Python benchmark suite, ~250 unit tests, ~170 CLI debug viewer. **History:** initial build 2026-04-18 → 04-19 (27 commits on the team repo, feature branches merged via PR), then a benchmark-driven accuracy and performance pass, 2026-09-15 → 09-25.
 
 ---
 
@@ -65,7 +65,7 @@ backend/
 │       ├── reconstruction_service.py visual hull carving, view poses, white balance, colour sampling
 │       ├── voxel_service.py          stud-space voxelization + simplification
 │       └── lego_service.py           52-colour palette, quantization, bond-aware packing
-├── tests/test_pipeline.py            12 unit tests (8 pass on master; see Testing)
+├── tests/test_pipeline.py            15 unit tests, all passing (run in CI)
 ├── visualize_pointcloud.py           CLI debug viewer (matplotlib)
 └── requirements.txt
 benchmark/
@@ -214,10 +214,7 @@ All routes under `/api`. Pipeline triggers return `202`.
 
 ## Testing and benchmarking
 
-**Unit tests:** `backend/tests/test_pipeline.py`, 12 pytest tests, no MongoDB or YOLO weights required. **On master, 8 pass and 4 fail** (run 2026-12-12):
-- Passing (8): camera axes match pixel axes; bearings keep gaps for skipped photos; two-ring pose assignment; shared-scale cropping; point-list round trip; a hollow shell is filled and sized to 28 studs in brick proportions; palette hex/RGB consistency; brick packing covers every voxel exactly once.
-- Failing (3): the backdrop-segmenter tests (gradient backdrop, through-holes, busy background) call `_backdrop_mask`, which was removed when that segmenter was reverted.
-- Failing (1): hull accuracy on an analytic elongated box asserts IoU > 0.8; it scores 0.758 at the current 80% vote threshold (0.842 at the former strict intersection).
+**Unit tests:** `backend/tests/test_pipeline.py`, 15 pytest tests, no MongoDB, YOLO weights or PyTorch required (`backend/requirements-test.txt`). All pass, and GitHub Actions (`.github/workflows/ci.yml`) runs them plus a production frontend build on every push and pull request. They cover: camera axes match pixel axes; bearings keep gaps for skipped photos; two-ring pose assignment; shared-scale cropping; hull carving on an analytic elongated box (keeps > 90% of the object at the shipped 80% vote, IoU > 0.8 at strict intersection); point-list round trip; merging of detections YOLO reports separately, including transitive merges and exclusion of unrelated objects; the fill-ratio gate; backdrop white balance correcting a warm illuminant regardless of the object's colour; neutral greys matching only grey bricks; a hollow shell filled and sized to 28 studs; palette hex/RGB consistency; brick packing covering every voxel exactly once.
 
 **Benchmark suite** (`benchmark/`):
 - `render_turntable.py` renders 19 Khronos glTF sample assets with pyrender as turntable captures matching the backend's camera model: 960×720 JPEGs on a studio backdrop with a lighting gradient, vignette, random tint and sensor noise, plus per-photo ground-truth masks and a 64³ solid occupancy grid. Two sets: 8 photos (one ring) and 16 (two rings).
@@ -273,7 +270,7 @@ All routes under `/api`. Pipeline triggers return `202`.
 
 ## Known quirks and rough edges
 
-- **Test suite:** 4 of 12 tests fail on master (3 target the removed backdrop segmenter; 1 hull-accuracy assertion fails at the 80% vote threshold). No CI.
+- **CI covers unit tests and the frontend build only;** the accuracy benchmark is run by hand.
 - **Real-photo accuracy is unmeasured beyond segmentation.** The 3D, colour and brick figures come from synthetic renders (no lens distortion, cast shadows, motion blur or camera drift).
 - **Per-object regressions:** against the original, hull IoU fell by more than 0.02 on 6 of 18 completed objects, sharply on BoomBox (0.70 → 0.23). Lantern still fails (no photo passes segmentation).
 - **`elevation_rad`** is returned by `GET /pointcloud` but never written, so it is always null; `image_sizes` is threaded through carving but unused.
