@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+backend/data
+backend/models
+backend/tests
+backend/venv
+TestImageSet
+benchmark
+docs
