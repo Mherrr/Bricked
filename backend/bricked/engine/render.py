@@ -190,10 +190,12 @@ def draw(bricks: np.ndarray, width: int, height: int, azimuth: float = math.radi
     img, ids = _cast(grid, rgb, tint, centre, fwd, right, down, width * k, height * k, px / k, PLATE_HEIGHT, max(0.022, 0.7 * px))
     alpha = (ids >= 0).astype(np.uint8) * 255
     if new is not None and new.any():
+        # Red outline with a white line inside it, so it also shows on red models.
         area = ((ids >= 0) & new[np.maximum(ids, 0)]).astype(np.uint8)
-        ring = cv2.dilate(area, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1))) > area
-        img[ring] = (225, 38, 28)
-        alpha[ring] = 255
+        for r, line in ((2 * k, (225, 38, 28)), (k, (255, 255, 255))):
+            ring = cv2.dilate(area, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))) > area
+            img[ring] = line
+            alpha[ring] = 255
     img[alpha == 0] = 255
     out = cv2.resize(np.dstack([img, alpha]), (width, height), interpolation=cv2.INTER_AREA)
     return out
