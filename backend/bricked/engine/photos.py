@@ -24,6 +24,10 @@ FULL_FRAME_DIAGONAL = 43.267     # mm, what "35 mm equivalent" is measured again
 DEFAULT_EQUIVALENT = 25.0        # mm, the main camera on most phones
 
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+Image.init()
+# What phones and browsers produce. Pillow reads forty other formats, which would only be more ways in.
+FORMATS = [f for f in ("JPEG", "PNG", "WEBP", "HEIF", "AVIF") if f in Image.OPEN]
+Image.ID[:] = FORMATS            # the same for textures inside 3D scans, which trimesh opens
 
 _EXIF_IFD, _MAKER_NOTE, _FOCAL_35MM = 0x8769, 0x927C, 0xA405
 _SRGB = ImageCms.createProfile("sRGB")
@@ -103,7 +107,9 @@ def read_exif(exif: Image.Exif) -> dict:
 def load_shot(data: bytes, exif: bytes | None = None, **known) -> Shot:
     """Decode one photo. ``exif`` is metadata a browser saved before shrinking the file."""
     try:
-        with Image.open(io.BytesIO(data)) as im:
+        with Image.open(io.BytesIO(data), formats=FORMATS) as im:
+            if im.width * im.height > MAX_PIXELS:
+                raise Image.DecompressionBombError
             meta = im.getexif()
             if exif:
                 meta = Image.Exif()

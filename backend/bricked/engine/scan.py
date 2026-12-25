@@ -8,6 +8,7 @@ import zipfile
 import numpy as np
 from scipy import fft, ndimage
 
+from . import photos  # noqa: F401 - it limits the picture formats a texture can have
 from .shape import Shape, best_yaw, biggest, spread, surface, trim
 
 DETAIL = 160

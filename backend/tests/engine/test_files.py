@@ -126,3 +126,19 @@ def test_iphone_originals_keep_their_metadata():
     shot = load_shot(out.getvalue())
     assert shot.focal_known and shot.focal == pytest.approx(focal_pixels(24, 800, 600))
     assert shot.image.shape == (800, 600, 3) and shot.image[20, -20].argmax() == 2      # upright, red corner top right
+
+
+@pytest.mark.parametrize("kind", ["TIFF", "GIF", "BMP", "EPS"])
+def test_only_photo_formats_are_opened(kind):
+    out = io.BytesIO()
+    Image.new("RGB", (400, 300), (200, 40, 30)).save(out, kind)
+    with pytest.raises(PhotoError, match="JPEG, PNG or HEIC"):
+        load_shot(out.getvalue())
+
+
+def test_enormous_photos_are_refused_before_they_are_decoded():
+    out = io.BytesIO()
+    Image.new("1", (12_000, 10_000)).save(out, "PNG")       # 120 megapixels in a few kilobytes
+    assert len(out.getvalue()) < 100_000
+    with pytest.raises(PhotoError, match="too large"):
+        load_shot(out.getvalue())
