@@ -111,3 +111,18 @@ def test_stl_is_z_up():
 def test_bad_3d_files_are_refused_politely(data, kind):
     with pytest.raises(ScanError):
         read_scan(data, kind)
+
+
+def test_iphone_originals_keep_their_metadata():
+    """HEIC files go to the server as they are, because browsers can't read their lens and tilt."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    exif = Image.Exif()
+    exif[274] = 6
+    exif.get_ifd(0x8769)[0xA405] = 24                       # 24 mm equivalent
+    im = Image.new("RGB", (800, 600), (60, 120, 200))
+    im.paste((255, 0, 0), (0, 0, 200, 150))
+    out = io.BytesIO()
+    pillow_heif.from_pillow(im).save(out, exif=exif.tobytes())
+    shot = load_shot(out.getvalue())
+    assert shot.focal_known and shot.focal == pytest.approx(focal_pixels(24, 800, 600))
+    assert shot.image.shape == (800, 600, 3) and shot.image[20, -20].argmax() == 2      # upright, red corner top right

@@ -5,11 +5,12 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from bricked.engine import export, model as M
-from bricked.engine.booklet import booklet
+from bricked.engine.booklet import booklet, note
 from bricked.engine.bricks import COLOUR, D, H, PIECE, W, X, Y, Z, check, pack
-from bricked.engine.cells import Cells, choose_colours, to_cells
+from bricked.engine.cells import Cells, choose_colours, hollow, to_cells
 from bricked.engine.parts import BRICK_HEIGHT, PLATE_HEIGHT, catalogue, colours, difference
 from bricked.engine.pipeline import build
 from bricked.engine.shape import Shape
@@ -29,16 +30,27 @@ def block(solid: np.ndarray, colour=(200, 30, 20)) -> Shape:
 def buildable(m: M.Model) -> None:
     """Walk through the steps like a person would and fail on anything impossible."""
     below, above = M.joints(m.bricks)
-    grid = M.owners(m.bricks)
-    assert (np.diff(m.step) >= 0).all() and m.step[0] == 0
-    for i, b in enumerate(m.bricks):
-        touching = below[i] + above[i]
-        held = b[Y] == 0 or any(j < i or m.step[j] == m.step[i] for j in touching)
-        assert held, f"piece {i} has nothing to hold on to when it is placed"
-        if not m.under[i]:
-            column = grid[b[X]:b[X] + b[W], b[Y] + b[H]:, b[Z]:b[Z] + b[D]]
-            earlier = {int(j) for j in np.unique(column) if 0 <= j < i}
-            assert not earlier, f"piece {i} would have to pass through {earlier}"
+    assert (np.diff(m.step) >= 0).all() and m.step[0] == 0 and len(m.section) == m.steps
+    assert np.bincount(m.step).max() <= 40, "too many pieces in one step"
+    for s in range(m.steps):
+        shown, new = m.shown(s), m.added(s)
+        before = shown & ~new
+        lowest = m.bricks[shown, Y].min()
+        mine = np.flatnonzero(m.step == s)
+        for i in mine:
+            b = m.bricks[i]
+            held = b[Y] == lowest or any(shown[j] for j in below[i] + above[i])
+            assert held, f"piece {i} has nothing to hold on to when it is placed"
+            if not m.under[i]:                              # it comes from above, so nothing may be in the way
+                over = m.grid[b[X]:b[X] + b[W], b[Y] + b[H]:, b[Z]:b[Z] + b[D]]
+                blocking = {int(j) for j in np.unique(over) if j >= 0 and before[j]}
+                assert not blocking, f"piece {i} would have to pass through {blocking}"
+        # Whatever was built on its own is joined on by the pieces of this very step.
+        for k in m.joining(s):
+            theirs = m._within(k, s - 1)
+            assert theirs.any() and any(theirs[j] for i in mine for j in below[i])
+            assert (new & theirs).sum() == theirs.sum()
+    assert m.shown(m.steps - 1).all(), "something was built but never joined on"
 
 
 @pytest.fixture(scope="module", params=["bricks", "plates"])
@@ -97,6 +109,61 @@ def test_thin_legs_and_walls_survive_shrinking():
     assert middle[0].all() and middle[-1].all() and middle[:, 0].all() and middle[:, -1].all() and not middle[4:8, 4:8].any()
 
 
+def test_a_hanging_tower_is_built_on_its_own_first():
+    """A gate whose second pillar doesn't reach the ground: too much to clip on from below."""
+    solid = np.zeros((10, 12, 3), bool)
+    solid[:3, :, :] = True
+    solid[7:, 3:, :] = True
+    solid[:, 10:, :] = True
+    m = build(block(solid), 12, "bricks", stand="never")
+    buildable(m)
+    assert len(m.joins) == 1 and m.joins[0][0] == 0
+    k, at = 1, m.joins[0][1]
+    own = np.flatnonzero(m.section == k)
+    assert len(own) and own.max() < at
+    lo, hi = m.box(k)
+    assert lo[1] > 0 and not m.shown(own[-1])[m.section[m.step] == 0].any()     # only the section is on the table
+    text = export.ldraw(m, "Gate")
+    assert text.count("0 FILE") == 2 and text.count("section-a.ldr") == 3 and text.count("0 STEP") == m.steps
+    assert text.index("0 FILE model.ldr") < text.index("1 16 0 0 0 1 0 0 0 1 0 0 0 1 section-a.ldr") < text.index("0 FILE section-a.ldr")
+    assert note(m, int(own[0])).startswith("Section A: build this on its own")
+    assert note(m, at).endswith("Press the new piece onto section A, then press it all onto the model.")
+    again = M.Model.from_json(json.loads(json.dumps(m.to_json())))
+    assert again.joins == m.joins and all((again.shown(s) == m.shown(s)).all() for s in range(m.steps))
+
+
+def test_sections_are_named_like_columns():
+    assert [M.section_name(k) for k in (1, 2, 26, 27, 52, 53, 703)] == ["A", "B", "Z", "AA", "AZ", "BA", "AAA"]
+
+
+@pytest.mark.parametrize("style", ["bricks", "plates"])
+def test_thick_parts_are_hollow_inside(style):
+    n = 14 if style == "bricks" else 36
+    x, y, z = np.mgrid[:18, :n, :18]
+    ball = ((x - 8.5) / 9) ** 2 + ((y - n / 2 + 0.5) / (n / 2)) ** 2 + ((z - 8.5) / 9) ** 2 <= 1
+    cells = Cells(ball, np.where(ball, NAMES.index("Red"), -1).astype(np.int16), SIZES[style])
+    left = hollow(cells)
+    hole = ball & ~left.solid
+    assert hole.sum() > 0.15 * ball.sum()
+    assert (ndimage.binary_fill_holes(left.solid) == ball).all()                    # nobody can see in
+    outside = ~np.pad(ball, 6)
+    hole_there = np.pad(hole, 6)
+    assert not (hole_there & ndimage.binary_dilation(outside, np.ones((3, 1, 3), bool), iterations=2)).any()
+    assert not (hole_there & ndimage.binary_dilation(outside, np.ones((1, 3, 1), bool), iterations=2)).any()
+    for layer in range(1, n):                           # its roof rests on the layer below, a stud over at most
+        held = ndimage.binary_dilation(left.solid[:, layer - 1], np.ones((3, 3), bool))
+        assert held[left.solid[:, layer] & hole[:, layer - 1]].all()
+    p = pack(left, np.zeros(ball.shape + (len(NAMES),)), style, effort=0.3)
+    assert check(p) == []
+    buildable(M.finish(p, 18))
+
+
+def test_thin_models_stay_solid():
+    solid = np.ones((5, 20, 9), bool)
+    cells = Cells(solid, np.zeros(solid.shape, np.int16), BRICK_HEIGHT)
+    assert (hollow(cells).solid == solid).all()
+
+
 def test_small_strong_details_keep_their_colour():
     shape = block(np.ones((8, 8, 8), bool), (242, 205, 55))
     shape.colour[76:, 60:68, 30:38] = (10, 10, 10)              # an eye smaller than a stud
@@ -134,7 +201,8 @@ def test_large_stands_hold_together(w, d):
 
 def test_ldraw_file_describes_the_same_model(pot_model):
     codes = {p["ldraw"]: p for p in M.pieces()}
-    lines = [line.split() for line in export.ldraw(pot_model, "Pot\r\n0 bad").splitlines() if line.startswith("1 ")]
+    text = export.ldraw(pot_model, "Pot\r\n0 bad")
+    lines = [line.split() for line in text.splitlines() if line.startswith("1 ") and line.endswith(".dat")]
     assert len(lines) == len(pot_model.bricks)
     assert export.ldraw(pot_model).count("0 STEP") == pot_model.steps
     grid = np.zeros(pot_model.dims, int)

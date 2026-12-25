@@ -23,6 +23,12 @@ export function exifOf(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
   return null;
 }
 
+/** iPhone originals. They are small and keep their metadata, and the server reads them, so they go as they are. */
+export function isHeic(bytes: Uint8Array): boolean {
+  const text = String.fromCharCode(...bytes.subarray(4, 12));
+  return /^ftyp(hei|hev|mif1|msf1)/.test(text);
+}
+
 /** File names sort the way people count: photo 2 before photo 10. */
 export const inOrder = (files: File[]) =>
   [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
@@ -40,16 +46,17 @@ export async function toJpeg(source: CanvasImageSource, width: number, height: n
 
 /** A photo from the library, shrunk here if this browser can open it and sent as it is if not. */
 export async function prepare(file: File): Promise<{ photo: Blob; exif: Blob | null }> {
+  const head = new Uint8Array(await file.slice(0, 262_144).arrayBuffer());
+  if (isHeic(head)) return { photo: file, exif: null };
   const url = URL.createObjectURL(file);
   try {
-    const head = new Uint8Array(await file.slice(0, 262_144).arrayBuffer());
     const image = new Image();
     image.src = url;
     await image.decode();
     const exif = exifOf(head);
     return { photo: await toJpeg(image, image.naturalWidth, image.naturalHeight), exif: exif && new Blob([exif]) };
   } catch {
-    return { photo: file, exif: null };                 // HEIC outside Safari, for one: the server can read it
+    return { photo: file, exif: null };                 // this browser can't open it; perhaps the server can
   } finally {
     URL.revokeObjectURL(url);
   }

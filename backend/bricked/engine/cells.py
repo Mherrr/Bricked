@@ -405,3 +405,37 @@ def choose_colours(cells: Cells, cost: np.ndarray, style: str, limit: int = 12, 
     choice[exposed] = pick[np.argmin(c[:, chosen], axis=1)]
     choice = _smooth(cost, exposed, choice, pick.astype(np.int64), smooth, 8)
     return Cells(cells.solid, choice, cells.height)
+
+
+def hollow(cells: Cells) -> Cells:
+    """Leave out the middle of thick parts, as brick sculptors do. It saves pieces, and nobody can see it.
+
+    Walls, floor and roof stay two studs thick, or three on large models. The
+    roof closes by one stud a layer, so each piece of it rests on the one below.
+    """
+    solid = np.pad(cells.solid, 1)
+    wall = 2 if max(cells.solid.shape[0], cells.solid.shape[2]) < 32 else 3
+    slab = max(2, round(wall / cells.height))
+    square = np.ones((3, 1, 3), bool)
+    hole = ndimage.binary_erosion(solid, square, iterations=wall)
+    near = ndimage.binary_erosion(solid, square)
+    for k in range(1, slab + 1):                        # nothing but material this far above and below
+        hole[:, k:-k] &= near[:, 2 * k:] & near[:, :-2 * k] if hole.shape[1] > 2 * k else False
+        hole[:, :k] = hole[:, -k:] = False
+    # Slits and pockets too small to save a piece only weaken the walls.
+    hole = ndimage.binary_opening(hole, np.ones((2, 1, 2), bool))
+    label, count = ndimage.label(hole, FACES)
+    size = np.bincount(label.ravel(), minlength=count + 1)
+    hole &= (size >= 16 * slab)[label]
+    fill = solid & ~hole
+    for y in range(solid.shape[1] - 2, 0, -1):
+        if not hole[:, y].any():
+            continue
+        away = ndimage.distance_transform_edt(~fill[:, y])
+        held = ndimage.binary_dilation(fill[:, y], np.ones((3, 3), bool))
+        for x, z in np.argwhere(fill[:, y + 1] & hole[:, y] & ~held):
+            near_by = away[x - 1:x + 2, z - 1:z + 2]    # step towards the closest wall
+            i, k = np.unravel_index(np.argmin(near_by), near_by.shape)
+            fill[x - 1 + i, y, z - 1 + k] = True
+    left = fill[1:-1, 1:-1, 1:-1]
+    return Cells(left, np.where(left, cells.colour, -1).astype(np.int16), cells.height)

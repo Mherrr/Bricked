@@ -176,9 +176,13 @@ def frame(dims, width: int, height: int, azimuth: float, elevation: float, margi
 
 
 def draw(bricks: np.ndarray, width: int, height: int, azimuth: float = math.radians(35), elevation: float = math.radians(30),
-         new: np.ndarray | None = None, view=None, smooth: int = 2) -> np.ndarray:
-    """RGBA picture of a model. ``new`` marks pieces to outline while the rest fades back."""
-    grid = owners(bricks)
+         new: np.ndarray | None = None, view=None, smooth: int = 2, grid: np.ndarray | None = None) -> np.ndarray:
+    """RGBA picture of a model. ``new`` marks pieces to outline while the rest fades back.
+
+    ``grid`` says which piece fills each cell, for drawing only some of them.
+    """
+    if grid is None:
+        grid = owners(bricks)
     dims = grid.shape
     centre, px = view or frame(dims, width, height, azimuth, elevation)
     fwd, right, down = _view(azimuth, elevation)

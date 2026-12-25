@@ -5,11 +5,11 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { ModelFile } from "../api";
 import { bodyGeometry, lights, PLATE, plastic, studGeometry } from "./pieces";
+import { BUILT, HIDDEN, NEW, ROW, stateAt } from "./steps";
 
-const ROW = 10;
 const NEW_PIECE = 0xe1301e, BASEPLATE = 0x3d8a57;
 
-interface Part { step: number; index: number }
+interface Box { x: number; y: number; z: number; w: number; h: number; d: number }
 interface View { target: THREE.Vector3; at: THREE.Spherical }
 
 export class BrickScene {
@@ -19,9 +19,10 @@ export class BrickScene {
   private controls: OrbitControls;
   private sun: THREE.DirectionalLight;
   private model: THREE.Group | null = null;
-  private bodies: { mesh: THREE.InstancedMesh; parts: Part[] }[] = [];
+  private bodies: { mesh: THREE.InstancedMesh; list: number[] }[] = [];
   private studs: THREE.InstancedMesh | null = null;
-  private outline: THREE.Group | null = null;
+  private baseplate: THREE.Group | null = null;
+  private outline: THREE.InstancedMesh | null = null;
   private data: ModelFile | null = null;
   private colours: THREE.Color[] = [];
   private cells = new Int32Array(0);
@@ -138,17 +139,14 @@ export class BrickScene {
     for (const [key, list] of kinds) {
       const [w, d, h] = key.split(",").map(Number);
       const mesh = new THREE.InstancedMesh(bodyGeometry(w, d, h), material, list.length);
-      // Pieces arrive in build order, so showing "up to step 12" is just drawing fewer of each kind.
-      const parts = list.map((index, k) => {
-        const o = index * ROW;
-        mesh.setMatrixAt(k, at.makeTranslation(b[o] + w / 2, (b[o + 1] + h / 2) * PLATE, b[o + 2] + d / 2));
+      list.forEach((index, k) => {                      // `step` moves these about; here they only need to exist
+        mesh.setMatrixAt(k, at);
         mesh.setColorAt(k, this.colours[index]);
-        return { index, step: b[o + 8] };
       });
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.model.add(mesh);
-      this.bodies.push({ mesh, parts });
+      this.bodies.push({ mesh, list });
     }
     let tops = 0;
     for (let i = 0; i < n; i++) tops += b[i * ROW + 3] * b[i * ROW + 4];
@@ -157,7 +155,8 @@ export class BrickScene {
     this.studs.receiveShadow = this.studs.castShadow = true;
     this.studs.frustumCulled = false;
     this.model.add(this.studs);
-    if (baseplate) this.addBaseplate(X, Z);
+    this.baseplate = baseplate ? this.makeBaseplate(X, Z) : null;
+    if (this.baseplate) this.model.add(this.baseplate);
 
     const tall = Y * PLATE;
     const rim = baseplate ? 7 : 0;
@@ -178,7 +177,7 @@ export class BrickScene {
     this.step(null);
   }
 
-  private addBaseplate(X: number, Z: number) {
+  private makeBaseplate(X: number, Z: number) {
     const even = (v: number) => Math.ceil((v + 6) / 2) * 2;
     const [w, d] = [even(X), even(Z)];
     const material = plastic();
@@ -200,40 +199,47 @@ export class BrickScene {
     spots.forEach(([x, z], i) => studs.setMatrixAt(i, at.makeTranslation(x + 0.5, 0, z + 0.5)));
     studs.receiveShadow = true;
     studs.frustumCulled = false;
-    this.model!.add(plate, studs);
+    return new THREE.Group().add(plate, studs);
   }
 
-  /** Show the model as it stands after `step`, with that step's pieces picked out. `null` shows it finished. */
+  /**
+   * Show the model as it stands after `step`, or the section that step builds, with the new pieces picked out.
+   * `null` shows it finished.
+   */
   step(step: number | null, pickOut = step !== null) {
     if (!this.data || !this.studs) return;
-    const b = this.data.bricks, [, Y, Z] = this.data.dims;
-    const last = step ?? Infinity;
+    const b = this.data.bricks, [, Y, Z] = this.data.dims, n = b.length / ROW;
+    let state: Uint8Array;
+    if (step !== null && pickOut) state = stateAt(this.data, step);
+    else state = Uint8Array.from({ length: n }, (_, i) => (step === null || b[i * ROW + 8] <= step ? BUILT : HIDDEN));
     const pale = new THREE.Color(0xf4f8fa), tint = new THREE.Color();
-    const shade = (i: number) => {
-      const old = pickOut && b[i * ROW + 8] !== step;
-      return old ? tint.copy(this.colours[i]).lerp(pale, 0.55) : this.colours[i];
-    };
-    for (const { mesh, parts } of this.bodies) {
+    const shade = (i: number) => (pickOut && state[i] !== NEW ? tint.copy(this.colours[i]).lerp(pale, 0.55) : this.colours[i]);
+    for (const { mesh, list } of this.bodies) {
+      const m = mesh.instanceMatrix.array;
       let shown = 0;
-      while (shown < parts.length && parts[shown].step <= last) {
-        mesh.setColorAt(shown, shade(parts[shown].index));
-        shown++;
+      for (const i of list) {
+        if (state[i] === HIDDEN) continue;
+        const o = i * ROW, e = shown * 16;
+        m[e + 12] = b[o] + b[o + 3] / 2;
+        m[e + 13] = (b[o + 1] + b[o + 5] / 2) * PLATE;
+        m[e + 14] = b[o + 2] + b[o + 4] / 2;
+        mesh.setColorAt(shown++, shade(i));
       }
       mesh.count = shown;
       mesh.visible = shown > 0;
-      mesh.instanceColor!.needsUpdate = true;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor!.needsUpdate = true;
     }
     // Only studs with nothing on them yet can be seen.
     const m = this.studs.instanceMatrix.array, c = this.studs.instanceColor!.array;
     let k = 0;
-    for (let i = 0, n = b.length / ROW; i < n; i++) {
+    for (let i = 0; i < n; i++) {
+      if (state[i] === HIDDEN) continue;
       const o = i * ROW;
-      if (b[o + 8] > last) break;
       const { r, g, b: blue } = shade(i);
       const y = b[o + 1] + b[o + 5];
       for (let x = b[o]; x < b[o] + b[o + 3]; x++) for (let z = b[o + 2]; z < b[o + 2] + b[o + 4]; z++) {
         const over = y < Y ? this.cells[(x * Y + y) * Z + z] : -1;
-        if (over >= 0 && b[over * ROW + 8] <= last) continue;
+        if (over >= 0 && state[over] !== HIDDEN) continue;
         const e = k * 16;
         m.fill(0, e, e + 16);
         m[e] = m[e + 5] = m[e + 10] = m[e + 15] = 1;
@@ -248,52 +254,69 @@ export class BrickScene {
     }
     this.studs.count = k;
     this.studs.instanceMatrix.needsUpdate = this.studs.instanceColor!.needsUpdate = true;
-    this.pickOut(pickOut ? step : null);
+    const section = step !== null && pickOut ? this.data.step_section[step] : 0;
+    if (this.baseplate) this.baseplate.visible = section === 0;
+    this.pickOut(pickOut ? state : null, section);
     this.renderer.shadowMap.needsUpdate = true;
     this.wake();
   }
 
   /** Red outline: slightly larger copies of the new pieces, drawn inside out so only their rims show. */
-  private pickOut(step: number | null) {
+  private pickOut(state: Uint8Array | null, section = 0) {
     if (this.outline) {
-      this.outline.traverse((o) => o instanceof THREE.Mesh && o.geometry.dispose());
       this.model!.remove(this.outline);
+      this.outline.geometry.dispose();
+      (this.outline.material as THREE.Material).dispose();
+      this.outline.dispose();
       this.outline = null;
     }
-    if (step === null || !this.data) {
+    if (!state || !this.data) {
       if (this.gliding || !this.controls.target.equals(new THREE.Vector3(0, ((this.data?.dims[1] ?? 0) * PLATE) / 2, 0))) this.look(null);
       return;
     }
-    this.outline = new THREE.Group();
+    const fresh = [...state.keys()].filter((i) => state[i] === NEW);
     const red = new THREE.MeshBasicMaterial({ color: NEW_PIECE, side: THREE.BackSide });
-    const b = this.data.bricks, rim = 0.09;
-    const middle = new THREE.Vector3();
-    let count = 0;
-    for (let o = 0; o < b.length; o += ROW) {
-      if (b[o + 8] !== step) continue;
-      const [x, y, z, w, d, h] = b.slice(o, o + 6);
-      const box = new THREE.Mesh(new THREE.BoxGeometry(w + rim, h * PLATE + rim, d + rim), red);
-      box.position.set(x + w / 2, (y + h / 2) * PLATE, z + d / 2);
-      this.outline.add(box);
-      middle.add(box.position);
-      count++;
-    }
+    this.outline = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), red, fresh.length);
+    this.outline.frustumCulled = false;
+    const b = this.data.bricks, rim = 0.09, at = new THREE.Matrix4(), middle = new THREE.Vector3();
+    fresh.forEach((i, k) => {
+      const [x, y, z, w, d, h] = b.slice(i * ROW, i * ROW + 6);
+      at.makeScale(w + rim, h * PLATE + rim, d + rim).setPosition(x + w / 2, (y + h / 2) * PLATE, z + d / 2);
+      this.outline!.setMatrixAt(k, at);
+      middle.add(new THREE.Vector3().setFromMatrixPosition(at));
+    });
     this.model!.add(this.outline);
-    if (count) this.look(middle.divideScalar(count));
+    if (fresh.length) this.look(middle.divideScalar(fresh.length), this.boxOf(section));
+  }
+
+  /** The space a finished section fills, in studs and plates. */
+  private boxOf(section: number): Box {
+    const [w, h, d] = this.data!.dims;
+    if (section === 0) return { x: 0, y: 0, z: 0, w, h, d };
+    const state = stateAt(this.data!, this.data!.step_section.lastIndexOf(section)), b = this.data!.bricks;
+    const lo = [Infinity, Infinity, Infinity], hi = [0, 0, 0];
+    state.forEach((s, i) => {
+      if (s === HIDDEN) return;
+      const [x, y, z, w, d, h] = b.slice(i * ROW, i * ROW + 6);
+      [x, y, z].forEach((v, a) => (lo[a] = Math.min(lo[a], v)));
+      [x + w, y + h, z + d].forEach((v, a) => (hi[a] = Math.max(hi[a], v)));
+    });
+    return { x: lo[0], y: lo[1], z: lo[2], w: hi[0] - lo[0], h: hi[1] - lo[1], d: hi[2] - lo[2] };
   }
 
   /** Move in on the layer being built, from the side where the new pieces go. `null` steps back to see it all. */
-  private look(at: THREE.Vector3 | null) {
+  private look(at: THREE.Vector3 | null, box?: Box) {
     if (this.touched || !this.data) return;             // the person is steering
     const [X, Y, Z] = this.data.dims;
     const from = this.view();
     const to = { target: new THREE.Vector3(0, (Y * PLATE) / 2, 0), at: from.at.clone() };
-    if (at) {
-      const x = at.x - X / 2, z = at.z - Z / 2;
-      to.target.set(x * 0.25, at.y, z * 0.25);
-      to.at.radius = Math.min(this.fit(Math.max(Math.hypot(X, Z) / 2 + 1, 5)), this.fit(this.radius));
+    if (at && box) {
+      const [cx, cz] = [box.x + box.w / 2, box.z + box.d / 2];
+      const x = at.x - cx, z = at.z - cz, across = Math.hypot(box.w, box.d);
+      to.target.set(cx - X / 2 + x * 0.25, at.y, cz - Z / 2 + z * 0.25);
+      to.at.radius = Math.min(this.fit(Math.max(across / 2 + 1, 5)), this.fit(this.radius));
       to.at.phi = 0.92;
-      if (Math.hypot(x, z) > 0.2 * Math.hypot(X, Z)) {
+      if (Math.hypot(x, z) > 0.2 * across) {
         const turn = ((Math.atan2(x, z) - from.at.theta + Math.PI * 5) % (Math.PI * 2)) - Math.PI;
         // Already on this side: stay. Otherwise come round, stopping a little short, as an angle shows depth.
         if (Math.abs(turn) > 1.05) to.at.theta += turn - Math.sign(turn) * 0.6;
@@ -337,7 +360,7 @@ export class BrickScene {
       }
     });
     this.scene.remove(this.model);
-    this.model = this.studs = null;
+    this.model = this.studs = this.baseplate = null;
     this.bodies = [];
   }
 

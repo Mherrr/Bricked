@@ -3,6 +3,7 @@ import { api, type ModelFile } from "../api";
 import { useAwake, useLive } from "../hooks";
 import { Link } from "../router";
 import { pieceImage } from "../three/pieces";
+import { noteFor, ROW } from "../three/steps";
 import { count, Notice, Top, useTitle } from "../ui";
 
 const Stage = lazy(() => import("../three/Stage"));
@@ -52,19 +53,17 @@ function Steps({ file, model, back }: { file: ModelFile | null; model: string; b
   });
 
   const done = !!file && step > last;
-  const { lots, under } = useMemo(() => {
+  const { lots, note } = useMemo(() => {
     const lots = new Map<string, { n: number; piece: number; colour: number }>();
-    let under = 0;
-    if (file && !done)
-      for (let o = 0; o < file.bricks.length; o += 10) {
-        if (file.bricks[o + 8] !== step) continue;
-        const key = `${file.bricks[o + 7]}-${file.bricks[o + 6]}`;
-        const lot = lots.get(key) ?? { n: 0, piece: file.bricks[o + 7], colour: file.bricks[o + 6] };
-        lot.n++;
-        lots.set(key, lot);
-        under += file.bricks[o + 9];
-      }
-    return { lots: [...lots.values()].sort((a, b) => b.piece - a.piece), under };
+    if (!file || done) return { lots: [], note: "" };
+    for (let o = 0; o < file.bricks.length; o += ROW) {
+      if (file.bricks[o + 8] !== step) continue;
+      const [colour, piece] = [file.bricks[o + 6], file.bricks[o + 7]];
+      const lot = lots.get(`${piece}-${colour}`) ?? { n: 0, piece, colour };
+      lot.n++;
+      lots.set(`${piece}-${colour}`, lot);
+    }
+    return { lots: [...lots.values()].sort((a, b) => b.piece - a.piece), note: noteFor(file, step) };
   }, [file, step, done]);
 
   return (
@@ -77,7 +76,7 @@ function Steps({ file, model, back }: { file: ModelFile | null; model: string; b
         {done ? (
           <div className="stack" style={{ gap: "0.4rem" }}>
             <h1>Done!</h1>
-            <p>All {count(file!.bricks.length / 10, "piece")} in place.</p>
+            <p>All {count(file!.bricks.length / ROW, "piece")} in place.</p>
           </div>
         ) : (
           <>
@@ -98,7 +97,7 @@ function Steps({ file, model, back }: { file: ModelFile | null; model: string; b
       </div>
       <div className="view">
         <Suspense fallback={null}><Stage model={file} step={done || !file ? null : step} label={done ? "The finished model" : `The model after step ${step + 1}. New pieces are outlined in red.`} /></Suspense>
-        {under > 0 && <p className="hint">Clip {under === 1 ? "one piece" : `${under} pieces`} to the underside first, then press this step on.</p>}
+        {note && <p className="hint">{note}</p>}
       </div>
       <div className="nav">
         <div className="steps">

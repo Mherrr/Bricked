@@ -9,7 +9,7 @@ import numpy as np
 
 from . import carve, colour
 from .bricks import pack
-from .cells import choose_colours, to_cells
+from .cells import choose_colours, hollow, to_cells
 from .cutout import Cutout, cut_out
 from .model import Model, finish
 from .parts import BRICK_HEIGHT, PLATE_HEIGHT
@@ -100,5 +100,5 @@ def build(shape: Shape, size: int = 20, style: str = "bricks", stand: str = "aut
         raise ValueError(f"style must be one of {STYLES}")
     size = int(np.clip(size, *SIZES))
     cells, cost = to_cells(shape, size, BRICK_HEIGHT if style == "bricks" else PLATE_HEIGHT)
-    cells = choose_colours(cells, cost, style)
+    cells = hollow(choose_colours(cells, cost, style))
     return finish(pack(cells, cost, style, seed=seed), size, stand)

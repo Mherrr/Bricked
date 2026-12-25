@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 import numpy as np
 
@@ -36,6 +36,8 @@ class Model:
     bricks: np.ndarray          # (n, 8) ints: x, y, z, width, depth, height, colour, piece
     step: np.ndarray            # (n,) which build step places the piece
     under: np.ndarray           # (n,) True when it clips on from below
+    section: np.ndarray         # (steps,) what each step builds: 0 the model itself, 1, 2, ... a section to join on later
+    joins: list                 # for section 1, 2, ...: (the section it goes into, the step in which it does)
     size: int
     style: str
     notes: dict = field(default_factory=dict)
@@ -52,6 +54,37 @@ class Model:
     @property
     def steps(self) -> int:
         return int(self.step.max()) + 1 if len(self.step) else 0
+
+    @cached_property
+    def grid(self) -> np.ndarray:
+        return owners(self.bricks)
+
+    def _within(self, section: int, last: int) -> np.ndarray:
+        """Pieces that are part of ``section`` once step ``last`` is done, joined sections included."""
+        inside = np.zeros(len(self.joins) + 1, bool)
+        for k in range(len(inside)):
+            at = k
+            while at != section and at > 0 and self.joins[at - 1][1] <= last:
+                at = self.joins[at - 1][0]
+            inside[k] = at == section
+        return (self.step <= last) & inside[self.section[self.step]]
+
+    def shown(self, step: int) -> np.ndarray:
+        """Pieces on the table after a step: the model so far, or the section being built."""
+        return self._within(self.section[step], step)
+
+    def added(self, step: int) -> np.ndarray:
+        """Pieces that are new in a step, with any finished section that goes on in it."""
+        return self.shown(step) & ~self._within(self.section[step], step - 1)
+
+    def joining(self, step: int) -> list[int]:
+        """Sections that go on in this step."""
+        return [k for k, (_, at) in enumerate(self.joins, 1) if at == step]
+
+    def box(self, section: int) -> tuple[np.ndarray, np.ndarray]:
+        """Lowest and highest corner of a finished section."""
+        b = self.bricks[self._within(section, self.joins[section - 1][1] - 1 if section else self.steps)]
+        return b[:, [X, Y, Z]].min(0), (b[:, [X, Y, Z]] + b[:, [W, H, D]]).max(0)
 
     def parts_list(self) -> list[dict]:
         """What to buy, biggest pieces first within each colour."""
@@ -73,7 +106,7 @@ class Model:
         rows = np.column_stack([self.bricks, self.step, self.under.astype(int)])
         return {
             "version": 1, "size": self.size, "style": self.style, "dims": self.dims, "millimetres": self.millimetres,
-            "steps": self.steps, "notes": self.notes,
+            "steps": self.steps, "step_section": self.section.tolist(), "joins": [list(j) for j in self.joins], "notes": self.notes,
             "colours": {str(c): {k: colours()[c][k] for k in ("name", "hex")} for c in used},
             "pieces": {str(p): {k: pieces()[p][k] for k in ("kind", "size", "part")} for p in kinds},
             "bricks": rows.astype(int).ravel().tolist(),
@@ -82,7 +115,17 @@ class Model:
     @classmethod
     def from_json(cls, data: dict) -> "Model":
         rows = np.array(data["bricks"], np.int32).reshape(-1, 10)
-        return cls(rows[:, :8], rows[:, 8], rows[:, 9].astype(bool), data["size"], data["style"], data.get("notes", {}))
+        return cls(rows[:, :8], rows[:, 8], rows[:, 9].astype(bool), np.array(data["step_section"], np.int32),
+                   [tuple(j) for j in data["joins"]], data["size"], data["style"], data["notes"])
+
+
+def section_name(k: int) -> str:
+    """A, B, ... Z, AA, AB, ... for section 1, 2, ..."""
+    name = ""
+    while k > 0:
+        k, letter = divmod(k - 1, 26)
+        name = chr(65 + letter) + name
+    return name
 
 
 def owners(bricks: np.ndarray) -> np.ndarray:
@@ -215,8 +258,9 @@ def finish(p: Packing, size: int, stand: str = "auto") -> Model:
         choice = sorted(stand_colours(), key=lambda c: used[c] > 0.5 * len(bricks))
         bricks, on_stand = add_stand(bricks, choice[0]), True
         margin, angle = balance(bricks)
-    order, step, under = plan(bricks)
+    order = plan(bricks)
     notes = {"stand": on_stand, "tips_at_degrees": round(angle, 1), "stands": margin > 0.1,
              "straps": p.added, "repainted": p.recoloured, "left_out": p.removed, "separate_parts": p.parts,
              "grams": round(float((bricks[:, W] * bricks[:, D] * bricks[:, H]).sum()) * GRAMS_PER_CELL)}
-    return Model(bricks[order], step, under, size, p.style.name, notes)
+    return Model(bricks[order.bricks], np.array(order.step, np.int32), np.array(order.under, bool),
+                 np.array(order.section, np.int32), order.joins, size, p.style.name, notes)

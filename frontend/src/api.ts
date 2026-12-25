@@ -47,13 +47,19 @@ export interface Build extends Omit<Brief, "photos"> {
 
 export interface Me { signed_in: boolean; email: string | null }
 
-/** `bricks` holds ten numbers a piece: x, y, z, width, depth, height, colour, piece, step, clipped on from below. */
+/**
+ * `bricks` holds ten numbers a piece: x, y, z, width, depth, height, colour, piece, step, clipped on from below.
+ * `step_section` says what each step builds: 0 is the model itself, 1, 2, ... a section that is joined on later.
+ * `joins` says for section 1, 2, ... what it goes into, and in which step.
+ */
 export interface ModelFile {
   size: number;
   style: Style;
   dims: [number, number, number];
   millimetres: [number, number, number];
   steps: number;
+  step_section: number[];
+  joins: [into: number, step: number][];
   notes: { stand: boolean; stands: boolean; tips_at_degrees: number; grams: number; separate_parts: number };
   colours: Record<string, { name: string; hex: string }>;
   pieces: Record<string, { kind: "brick" | "plate" | "stand"; size: string; part: string }>;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { aimOf, turnBetween } from "./motion";
-import { exifOf, inOrder } from "./photos";
+import { exifOf, inOrder, isHeic } from "./photos";
 import { heightAdvice, LAPS, lapOf } from "./plan";
 
 const deg = 180 / Math.PI;
@@ -42,6 +42,12 @@ describe("exifOf", () => {
     expect(exifOf(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBeNull();
     expect(exifOf(new Uint8Array())).toBeNull();
   });
+});
+
+it("recognises iPhone originals", () => {
+  const file = (kind: string) => new Uint8Array([0, 0, 0, 24, ...[...`ftyp${kind}`].map((c) => c.charCodeAt(0)), 0, 0]);
+  expect(["heic", "heix", "mif1", "avif", "isom"].map((k) => isHeic(file(k)))).toEqual([true, true, true, false, false]);
+  expect(isHeic(new Uint8Array([0xff, 0xd8]))).toBe(false);
 });
 
 it("sorts photos the way people number them", () => {
