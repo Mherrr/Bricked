@@ -38,7 +38,7 @@ def _fractions(solid: np.ndarray, edges: list[np.ndarray]) -> np.ndarray:
     return np.diff(np.diff(np.diff(table, axis=0), axis=1), axis=2) / volume
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cover_thin(vox, cell_of, size, on, frac, shape):
     """Turn on cells for parts too thin to fill half of one (legs, rims, wires).
 
@@ -318,7 +318,7 @@ def _colour_costs(shape: Shape, on: np.ndarray, origin: np.ndarray, scale: np.nd
     return total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _smooth(cost, exposed, choice, pick, strength, rounds):
     """Let each cell reconsider its colour given its neighbours (iterated conditional modes)."""
     nx, ny, nz, _ = cost.shape

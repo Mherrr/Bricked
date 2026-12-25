@@ -82,7 +82,7 @@ def outlines(alphas: list[np.ndarray], per_view: int = 160, size: int = WORK_SIZ
     return Outlines(np.stack(sdf), np.concatenate(pts), np.concatenate(own).astype(np.int64), pad, s)
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _axes(p, A):
     ce, se, ca, sa = np.cos(p[EL]), np.sin(p[EL]), np.cos(p[AZ]), np.sin(p[AZ])
     cr, sr = np.cos(p[ROLL]), np.sin(p[ROLL])
@@ -96,7 +96,7 @@ def _axes(p, A):
     A[2, 0], A[2, 1], A[2, 2] = fx, fy, fz
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _world(p, A, f, cx, cy, px, py, z, X):
     """World point seen at pixel (px, py) at camera depth ``z``."""
     d = np.exp(p[LOGD])
@@ -107,7 +107,7 @@ def _world(p, A, f, cx, cy, px, py, z, X):
         X[k] = A[0, k] * a + A[1, k] * b + A[2, k] * c
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _pixel(p, A, f, cx, cy, X):
     d = np.exp(p[LOGD])
     a = A[0, 0] * X[0] + A[0, 1] * X[1] + A[0, 2] * X[2] + (p[U] - cx) / f * d
@@ -118,7 +118,7 @@ def _pixel(p, A, f, cx, cy, X):
     return f * a / c + cx, f * b / c + cy
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _sample(D, u, v, pad):
     """Bilinear signed distance; beyond the padded image it keeps falling."""
     H, W = D.shape
@@ -138,7 +138,7 @@ def _sample(D, u, v, pad):
             + (D[r + 1, c] * (1 - a) + D[r + 1, c + 1] * a) * b) - extra
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _along(L, sdf, pad, f, cx, cy, order, count, z, floor):
     """Lowest signed distance over the other views at depth ``z`` on one ray.
 
@@ -163,7 +163,7 @@ def _along(L, sdf, pad, f, cx, cy, order, count, z, floor):
     return low
 
 
-@njit(parallel=True, fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True, nogil=True)
 def misses(P, f, cx, cy, sdf, pad, pts, owner, active, samples, reach):
     """For each outline sample: the best achievable miss, its depth, and which views limit it."""
     n, m = len(P), len(pts)
@@ -249,7 +249,7 @@ def misses(P, f, cx, cy, sdf, pad, pts, owner, active, samples, reach):
     return out, depth, limit, mix
 
 
-@njit(parallel=True, fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True, nogil=True)
 def _jacobian(P, f, cx, cy, sdf, pad, pts, owner, depth, limit, mix, active):
     """d(miss)/d(parameters) as three sparse 6-blocks plus one focal column."""
     n, m = len(P), len(pts)
@@ -303,7 +303,7 @@ def _jacobian(P, f, cx, cy, sdf, pad, pts, owner, depth, limit, mix, active):
     return J, F
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _normal(J, F, r, w, owner, limit, n, dim, ring, rings):
     """Accumulate J'WJ and J'Wr over per-view, per-ring and focal unknowns."""
     M = np.zeros((dim, dim))

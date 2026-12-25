@@ -12,7 +12,7 @@ from .shape import spread, surface
 
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _nearest_depth(p, f, pts, step, H, W, scale):
     """Depth buffer of the solid at reduced size."""
     out = np.full((H, W), np.inf, np.float32)
@@ -29,7 +29,7 @@ def _nearest_depth(p, f, pts, step, H, W, scale):
     return out
 
 
-@njit(parallel=True, fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True, nogil=True)
 def _look_up(p, pts, normals, centre, near, scale, inner, lab, step, colour, weight):
     """Colour and trust for every surface point in one photo."""
     H, W = inner.shape

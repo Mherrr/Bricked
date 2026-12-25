@@ -42,23 +42,29 @@ class Report:
         return self.fit > ROUGH_FIT or self.explained < ROUGH_COVER
 
 
+def photo_problem(shot: Shot, found: Cutout) -> str | None:
+    """What to tell the person about this photo, or None if it is fine."""
+    if found.problem:
+        return found.problem
+    return "This photo is blurry. Hold still and take it again." if sharpness(shot.image, found.mask) < BLURRED else None
+
+
 def reconstruct(shots: list[Shot], turntable: bool = True, progress: Progress = lambda stage, share: None,
-                cut: Callable[[np.ndarray], Cutout] = cut_out, on_cutout: Callable[[int, Cutout], None] | None = None,
-                ) -> tuple[Shape, Report]:
-    """Build a coloured 3D shape from photos taken in order around an object."""
+                cutouts: list[Cutout | None] | None = None) -> tuple[Shape, Report]:
+    """Build a coloured 3D shape from photos taken in order around an object.
+
+    ``cutouts`` holds the ones already made; any that are missing are made here.
+    """
     report = Report()
     masks: dict[int, np.ndarray] = {}
     for i, shot in enumerate(shots):
-        found = cut(shot.image)
-        if on_cutout:
-            on_cutout(i, found)
-        if found.problem:
-            report.problems[i] = found.problem
+        found = (cutouts[i] if cutouts else None) or cut_out(shot.image)
+        problem = photo_problem(shot, found)
+        if problem:
+            report.problems[i] = problem
         # A slightly cropped object still helps; an empty or full frame doesn't.
-        if found.share >= 0.004 and found.share <= 0.95 and found.cropped < 0.25:
+        if 0.004 <= found.share <= 0.95 and found.cropped < 0.25:
             masks[i] = found.mask
-            if found.problem is None and sharpness(shot.image, found.mask) < BLURRED:
-                report.problems[i] = "This photo is blurry."
         progress("cutout", (i + 1) / len(shots))
     if len(masks) < MIN_VIEWS:
         raise CaptureError(f"We could only find the object in {len(masks)} of {len(shots)} photos. "

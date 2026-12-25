@@ -17,7 +17,7 @@ REACH = 1.7                 # half-width of the search box, in calibration units
 SLACK = 1.5 / 1280          # outline tolerance as a share of the photo's long side
 
 
-@njit(parallel=True, fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True, nogil=True)
 def _inside_all(P, masks, dims, xs, ys, zs):
     """True where a voxel centre lands inside every outline."""
     n = len(P)
@@ -91,7 +91,7 @@ def carve(cams: Cameras, masks: list[np.ndarray], detail: int = DETAIL) -> tuple
     return real_pieces(hull(cams, axes), axes, step, cams, masks), axes, step, cams
 
 
-@njit(fastmath=True, cache=True)
+@njit(fastmath=True, cache=True, nogil=True)
 def _entry_heights(P, f, pts, step, shape, scale):
     """Per view and pixel, the index of the highest voxel seen there (-1 for none)."""
     n = len(P)

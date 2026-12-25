@@ -21,13 +21,13 @@ STUD_RADIUS, STUD_HEIGHT = 0.3, 0.21
 NOTHING = -1
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True, nogil=True, fastmath=True)
 def _taller(grid, i, j, k):
     nx, ny, nz = grid.shape
     return 0 <= i < nx and 0 <= j < ny and 0 <= k < nz and grid[i, j, k] >= 0
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True, nogil=True, fastmath=True)
 def _corner_shade(grid, i, j, k, axis, sign, u, v):
     """Darken towards corners where neighbours stand taller (voxel ambient occlusion)."""
     n = [i, j, k]
@@ -50,7 +50,7 @@ def _corner_shade(grid, i, j, k, axis, sign, u, v):
     return 0.72 + 0.28 * shade
 
 
-@njit(parallel=True, cache=True, fastmath=True)
+@njit(parallel=True, cache=True, nogil=True, fastmath=True)
 def _cast(grid, rgb, tint, o, fwd, right, down, Wd, Hg, px, hy, line):
     nx, ny, nz = grid.shape
     top = ny + 1                                    # one open layer above, for the highest studs

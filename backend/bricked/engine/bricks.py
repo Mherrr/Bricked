@@ -55,7 +55,7 @@ class Packing:
     added: int              # extra cells used as straps under one-layer parts
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fit(want, owner, mark, now, x, y, z, w, d, h):
     """Colour a piece at this spot would need, ANY if hidden, or -3 if it doesn't fit."""
     nx, ny, nz = want.shape
@@ -76,7 +76,7 @@ def _fit(want, owner, mark, now, x, y, z, w, d, h):
     return colour
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _neighbours(owner, b, level, seen):
     """Distinct pieces touching ``b`` in the layer just below (-1) or above (+1)."""
     y = b[Y] - 1 if level < 0 else b[Y] + b[H]
@@ -99,7 +99,7 @@ def _neighbours(owner, b, level, seen):
     return n
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cost(bricks, owner, ids, count, bond):
     """Cost of a group of pieces together with every joint they take part in."""
     seen = np.zeros(64, np.int32)
@@ -125,7 +125,7 @@ def _cost(bricks, owner, ids, count, bond):
     return total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _put(bricks, alive, owner, slot, x, y, z, w, d, h, colour, piece):
     b = bricks[slot]
     b[X], b[Y], b[Z], b[W], b[D], b[H], b[COLOUR], b[PIECE] = x, y, z, w, d, h, colour, piece
@@ -133,14 +133,14 @@ def _put(bricks, alive, owner, slot, x, y, z, w, d, h, colour, piece):
     owner[x:x + w, y:y + h, z:z + d] = slot
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _lift(bricks, alive, owner, slot):
     b = bricks[slot]
     alive[slot] = False
     owner[b[X]:b[X] + b[W], b[Y]:b[Y] + b[H], b[Z]:b[Z] + b[D]] = -1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tile(want, owner, mark, now, cells, sizes, allowed, filler, bricks, alive, free, top, out, wild):
     """Fill the marked cells. Returns the number of pieces, or -1 if some cell can't be filled."""
     n = len(cells)
@@ -180,7 +180,7 @@ def _tile(want, owner, mark, now, cells, sizes, allowed, filler, bricks, alive, 
     return placed
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _group(bricks, alive, owner, start, extra, limit, ids):
     """``start`` plus a few pieces that touch it."""
     nx, ny, nz = owner.shape
@@ -224,7 +224,7 @@ def _group(bricks, alive, owner, start, extra, limit, ids):
     return count
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cells_of(bricks, ids, count, mark, now):
     total = 0
     for q in range(count):
@@ -243,7 +243,7 @@ def _cells_of(bricks, ids, count, mark, now):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _anneal(want, sizes, allowed, filler, moves, seed, bond):
     np.random.seed(seed)
     solid = np.argwhere(want != EMPTY)
@@ -299,7 +299,7 @@ def _anneal(want, sizes, allowed, filler, moves, seed, bond):
     return bricks, alive, owner, True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _components(bricks, owner):
     """Label pieces joined through studs. Returns labels and sizes in cells."""
     n = len(bricks)
@@ -328,7 +328,7 @@ def _components(bricks, owner):
     return label, size
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _parts(bricks, alive, owner):
     label, size = _components(bricks, owner)
     n = 0
@@ -338,7 +338,7 @@ def _parts(bricks, alive, owner):
     return n, label, size
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _span(want, owner, mark, now, p, q, sizes, allowed, filler, wild):
     """A random piece that covers both cells ``p`` and ``q``: (size index, x, y, z, colour)."""
     best, out = -1.0, (-1, 0, 0, 0, 0)
@@ -361,7 +361,7 @@ def _span(want, owner, mark, now, p, q, sizes, allowed, filler, wild):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gaps(bricks, alive, owner, label, part):
     """Pairs of side-by-side cells where ``part`` stands next to another part: rows of i, j, k, u, v."""
     nx, ny, nz = owner.shape
@@ -382,7 +382,7 @@ def _gaps(bricks, alive, owner, label, part):
     return out[:n]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bridge(want, cost, bricks, alive, owner, mark, now, sizes, allowed, filler, free, top, p, q, loosen, parts):
     """Re-tile the pieces at ``p`` and ``q`` with one piece across both. Undone unless it joins parts."""
     wp, wq = want[p], want[q]
@@ -432,7 +432,7 @@ def _bridge(want, cost, bricks, alive, owner, mark, now, sizes, allowed, filler,
     return False, False
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _strap(want, bricks, alive, owner, sizes, allowed, filler, free, top, strap, gaps):
     """Hold a flat, one-layer part with a small piece under (or over) both sides of a gap."""
     nx, ny, nz = want.shape
@@ -465,7 +465,7 @@ def _strap(want, bricks, alive, owner, sizes, allowed, filler, free, top, strap,
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _join(want, cost, bricks, alive, owner, sizes, allowed, filler, strap, dot, seed, crumb):
     """Join separate parts until one is left, starting with the smallest.
 

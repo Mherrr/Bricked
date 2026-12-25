@@ -104,7 +104,7 @@ def from_matrices(K: np.ndarray, R: np.ndarray, t: np.ndarray) -> Cameras:
     return Cameras.build(f, cx, cy, az, el, u, v, t[:, 2], roll)
 
 
-@njit(parallel=True, fastmath=True, cache=True)
+@njit(parallel=True, fastmath=True, cache=True, nogil=True)
 def score_grid(P, images, xs, ys, zs, floor):
     """Sum over views of the log-evidence image under every voxel centre.
 

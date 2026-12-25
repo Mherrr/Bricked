@@ -121,9 +121,8 @@ def test_rings_come_from_tilt_when_nobody_says():
 def test_pipeline_reports_what_to_fix(pot):
     shots, masks = photograph(pot, cameras(seed=8))
     masks[3] = np.zeros_like(masks[3])
-    by_image = {id(s.image): m for s, m in zip(shots, masks)}
     stages = []
-    shape, report = reconstruct(shots, cut=lambda im: assess(by_image[id(im)]), progress=lambda s, v: stages.append(s))
+    shape, report = reconstruct(shots, cutouts=[assess(m) for m in masks], progress=lambda s, v: stages.append(s))
     assert "couldn't find" in report.problems[3] and 3 not in report.used and len(report.used) == 15
     assert list(dict.fromkeys(stages)) == ["cutout", "cameras", "shape"]
     assert overlap(shape.solid, pot.solid) > 0.8 and not report.rough
