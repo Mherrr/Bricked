@@ -98,19 +98,21 @@ def paint(solid, axes, step, cams: Cameras, images: list[np.ndarray], masks: lis
         _look_up(P[v], pts, normals, centres[v], near, scale, inner, lab, step, colour[v], weight[v])
     colour[..., 0] -= _exposure(colour, weight)[:, None]
 
-    # Blend the best views, then drop any that disagree with the blend
-    # (a highlight, or a photo where something else was in the way).
+    # Highlights only ever add light, and each shows up in one or two photos.
+    # So start from the middle value by lightness, then blend what agrees with it.
     best = weight.max(0)
-    use = np.where(weight >= 0.4 * best, weight, 0.0) ** 2
-    total = np.maximum(use.sum(0), 1e-9)
-    mean = (use[..., None] * colour).sum(0) / total[:, None]
-    away = np.linalg.norm(colour - mean, axis=2)
-    use = use / (1 + (away / 12) ** 2) ** 2
-    total = use.sum(0)
-    mean = (use[..., None] * colour).sum(0) / np.maximum(total, 1e-9)[:, None]
+    use = np.where(weight >= 0.25 * best, weight, 0.0)
+    order = np.argsort(np.where(use > 0, colour[..., 0], np.inf), axis=0)
+    ranked = np.take_along_axis(use, order, 0).cumsum(0)
+    middle = np.take_along_axis(order, (ranked >= 0.5 * ranked[-1]).argmax(0)[None], 0)[0]
+    typical = colour[middle, np.arange(len(pts))]
+    away = np.linalg.norm(colour - typical, axis=2)
+    use = use ** 2 / (1 + (away / 8) ** 2) ** 2
+    mean = (use[..., None] * colour).sum(0) / np.maximum(use.sum(0), 1e-9)[:, None]
     mean[:, 0] = np.clip(mean[:, 0], 0, 100)
 
     seen = best > 0.02
+    mean[seen] = unlit(mean[seen], normals[seen])
     rgb = cv2.cvtColor(mean[None].astype(np.float32), cv2.COLOR_LAB2RGB)[0]
     out = np.zeros(solid.shape + (3,), np.uint8)
     known = np.zeros(solid.shape, bool)
@@ -118,3 +120,36 @@ def paint(solid, axes, step, cams: Cameras, images: list[np.ndarray], masks: lis
     out[at] = (np.clip(rgb[seen], 0, 1) * 255 + 0.5).astype(np.uint8)
     known[at] = True
     return spread(out, known)
+
+
+def unlit(lab: np.ndarray, normals: np.ndarray, strongest: float = 0.45) -> np.ndarray:
+    """Even out light and shade, as if every side faced the lamp.
+
+    Undersides photograph darker, and a darker yellow is a different brick. The
+    fit asks how lightness varies with surface direction within groups of
+    similar hue, so a white belly under a brown back isn't mistaken for light.
+    """
+    if len(lab) < 500:
+        return lab
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    hue = np.floor((np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360) / 45).astype(int)
+    group = np.where(chroma < 12, 8 + (lab[:, 0] > 45), hue)
+    y = np.log(np.maximum(lab[:, 0], 6.0))
+    w = np.ones(len(y))
+    push = np.zeros(3)
+    for _ in range(8):
+        base = np.bincount(group, w * (y - normals @ push), minlength=10) / np.maximum(np.bincount(group, w, minlength=10), 1e-9)
+        # Remove each group's average before fitting the shared direction.
+        mean_n = np.stack([np.bincount(group, w * normals[:, k], minlength=10) for k in range(3)], 1)
+        mean_n /= np.maximum(np.bincount(group, w, minlength=10), 1e-9)[:, None]
+        n, t = normals - mean_n[group], y - (base + mean_n @ push)[group]
+        A = (n * w[:, None]).T @ n + 0.02 * len(y) * np.eye(3)
+        push = np.linalg.solve(A, (n * w[:, None]).T @ t)
+        w = 1 / (1 + ((y - base[group] - normals @ push) / 0.2) ** 2)
+    size = np.linalg.norm(push)
+    if size > strongest:
+        push *= strongest / size
+        size = strongest
+    out = lab.copy()
+    out[:, 0] = np.clip(np.exp(np.log(np.maximum(lab[:, 0], 1.0)) - normals @ push + 0.85 * size), 0, 100)
+    return out
