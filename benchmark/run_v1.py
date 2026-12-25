@@ -59,6 +59,9 @@ def measure(name: str, found: dict, truth: np.ndarray, models: Path) -> dict:
         return {**out, "failed": "no model"}
     out["pieces"], out["separate_parts"], out["sold"] = len(bricks), separate_parts(bricks), sold(bricks)
     out["studs_per_piece"] = sum(b["width"] * b["depth"] for b in bricks) / len(bricks)
+    spots = np.stack(np.meshgrid(*[np.linspace(0, 1, 5)] * 3, indexing="ij"), -1).reshape(-1, 3)
+    filled = np.array(sorted({(b["x"] + i, b["y"], b["z"] + k) for b in bricks for i in range(b["width"]) for k in range(b["depth"])}))
+    out["model_overlap"] = overlap(((filled[:, None] + spots[None]) * [1, BRICK_HEIGHT, 1]).reshape(-1, 3), truth)
     colour_of = {(b["x"] + i, b["y"], b["z"] + k): b["color"] for b in bricks for i in range(b["width"]) for k in range(b["depth"])}
     sides = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
     cells = [c for c in colour_of if any((c[0] + a, c[1] + b, c[2] + d) not in colour_of for a, b, d in sides)]

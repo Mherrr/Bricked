@@ -56,7 +56,9 @@ def main() -> None:
 
     step = int(hero.steps * 0.62)
     picture, _ = step_picture(hero, step, 1200, 1240)
-    (OUT / "step.png").write_bytes(render.png(cv2.resize(render.flatten(picture)[230:850], (1200, 620), interpolation=cv2.INTER_AREA)))
+    flat = render.flatten(picture)
+    top = max(np.nonzero((flat < 250).any((1, 2)))[0][0] - 40, 0)
+    (OUT / "step.png").write_bytes(render.png(flat[top:top + 620]))
     print(f"{len(hero.bricks)} pieces, {[len(m.bricks) for m in models]}, step {step + 1} of {hero.steps}")
 
 

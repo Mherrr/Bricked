@@ -93,6 +93,21 @@ def test_a_flat_sheet_is_strapped_together():
     assert check(p) == [] and p.added > 0
 
 
+@pytest.mark.parametrize("size", [14, 20, 26])
+@pytest.mark.parametrize("style", ["bricks", "plates"])
+def test_a_leaning_straw_keeps_its_length(size, style):
+    """Where it crosses from one stud to the next it fills neither of them."""
+    x, y, z = np.mgrid[:60, :150, :60]
+    cup = (np.hypot(x - 30, z - 30) < 24) & (y < 90)
+    straw = np.hypot(x - (34 - (y - 90) * 0.12), z - 30) < 2.4
+    solid = cup | (straw & (y >= 88))
+    cells, _ = to_cells(Shape(solid, np.zeros(solid.shape + (3,), np.uint8)), size, SIZES[style])
+    assert ndimage.label(cells.solid)[1] == 1
+    assert cells.solid.shape[1] * SIZES[style] == pytest.approx(size, abs=1.3)
+    top = np.argwhere(cells.solid)[:, 1] > 0.65 * cells.solid.shape[1]
+    assert 0 < top.sum() < 0.12 * cells.solid.sum()             # still a straw, not a chimney
+
+
 def test_thin_legs_and_walls_survive_shrinking():
     solid = np.zeros((100, 100, 100), bool)
     solid[:, 60:72] = True                                      # table top
@@ -171,6 +186,36 @@ def test_small_strong_details_keep_their_colour():
     cells = choose_colours(cells, cost, "plates")
     used = {NAMES[c] for c in np.unique(cells.colour) if c >= 0}
     assert used == {"Yellow", "Black"}
+
+
+@pytest.mark.parametrize("style", ["bricks", "plates"])
+@pytest.mark.parametrize("shift", [0, 3, 5])
+def test_an_eye_split_between_pieces_still_gets_one(style, shift):
+    """Outvoted in each of the cells it touches, it has to claim one of them."""
+    shape = block(np.ones((8, 8, 8), bool), (242, 205, 55))
+    height = 10 * SIZES[style]
+    middle = round(4 * height) + shift                          # around a corner where four cells meet
+    y, z = np.mgrid[:80, :80]
+    shape.colour[79][np.hypot(y - middle + 0.5, z - 39.5) < 4.6] = (15, 15, 15)
+    cells, cost = to_cells(shape, 8, SIZES[style])
+    cells = choose_colours(cells, cost, style)
+    dark = np.argwhere(cells.colour == NAMES.index("Black"))
+    assert 1 <= len(dark) <= (2 if style == "bricks" else 3)
+    assert {NAMES[c] for c in np.unique(cells.colour) if c >= 0} == {"Yellow", "Black"}
+
+
+@pytest.mark.parametrize("style", ["bricks", "plates"])
+@pytest.mark.parametrize("tint, stays", [(0.45, "Yellow"), (0.5, "Yellow"), (0.7, "Orange")])
+def test_warm_light_on_a_yellow_duck_leaves_no_specks(style, tint, stays):
+    """Opposite an orange beak, a patch in between the two colours needs clear evidence to turn orange."""
+    yellow, orange = np.array([242, 205, 55]), np.array([225, 120, 30])
+    shape = block(np.ones((8, 8, 8), bool), yellow)
+    shape.colour[76:, 20:60, 20:60] = orange
+    shape.colour[:4, 20:60, 20:60] = yellow * (1 - tint) + orange * tint
+    cells, cost = to_cells(shape, 8, SIZES[style])
+    cells = choose_colours(cells, cost, style)
+    middle = cells.colour[0, cells.colour.shape[1] // 2 - 1:cells.colour.shape[1] // 2 + 1, 3:5]
+    assert {NAMES[c] for c in np.unique(middle)} == {stays}
 
 
 def test_top_heavy_models_get_a_stand():

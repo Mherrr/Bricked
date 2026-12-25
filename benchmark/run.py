@@ -11,6 +11,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "benchmark")]
@@ -28,15 +29,24 @@ from bricked.engine.shape import Shape, trim  # noqa: E402
 from bricked.engine.solve import CaptureError, solve  # noqa: E402
 
 
+SIDES = [(axis, step) for axis in range(3) for step in (-1, 1)]
+
+
 def visible(bricks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    grid = np.pad(model.owners(bricks), 1, constant_values=-1)
-    inner = grid[1:-1, 1:-1, 1:-1]
-    open_side = np.zeros(inner.shape, bool)
-    for axis in range(3):
-        for step in (-1, 1):
-            open_side |= np.roll(grid, step, axis)[1:-1, 1:-1, 1:-1] < 0
-    cells = np.argwhere((inner >= 0) & open_side)
-    return cells, palette_lab()[bricks[inner[tuple(cells.T)], COLOUR]]
+    """Cells that can be seen from outside, and their colours. The hollow inside doesn't count."""
+    grid = model.owners(bricks)
+    outside = np.pad(~ndimage.binary_fill_holes(grid >= 0), 1, constant_values=True)
+    open_side = np.logical_or.reduce([np.roll(outside, step, axis)[1:-1, 1:-1, 1:-1] for axis, step in SIDES])
+    cells = np.argwhere((grid >= 0) & open_side)
+    return cells, palette_lab()[bricks[grid[tuple(cells.T)], COLOUR]]
+
+
+def inside(bricks: np.ndarray) -> np.ndarray:
+    """Points throughout the finished brick model, close enough together for the score's grid."""
+    cells = np.argwhere(model.owners(bricks) >= 0)
+    steps = np.linspace(0, 1, 1 + int(np.ceil(100 / ((cells.max(0) + 1) * [1, PLATE_HEIGHT, 1]).max())))
+    spots = np.stack(np.meshgrid(steps, [0.0, 0.5, 1.0], steps, indexing="ij"), -1).reshape(-1, 3)
+    return ((cells[:, None] + spots[None]) * [1, PLATE_HEIGHT, 1]).reshape(-1, 3)
 
 
 def run(scene: Path, models: Path, size: int, style: str, metadata: bool, cache: Path | None = None) -> dict:
@@ -80,6 +90,7 @@ def run(scene: Path, models: Path, size: int, style: str, metadata: bool, cache:
     body = made.bricks[made.bricks[:, Y] > 0] if made.notes["stand"] else made.bricks       # the stand isn't part of the object
     body = body.copy()
     body[:, [X, Y, Z]] -= body[:, [X, Y, Z]].min(0)
+    out["model_overlap"] = overlap(turned(inside(body), yaw), truth)
     points, _, rgb = _samples(_load((models / f"{scene.name}.glb").read_bytes(), "glb"))
     pick = np.random.default_rng(0).choice(len(points), 60_000, replace=False)
     out["colour_error"] = colour_error(*visible(body), PLATE_HEIGHT, yaw, points[pick], to_lab(rgb[pick]))

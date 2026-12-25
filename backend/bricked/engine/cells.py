@@ -14,7 +14,9 @@ from .shape import FACES, Shape
 
 SMOOTH = 5.0                # how much two touching cells prefer to match, in colour-difference units
 NOTICEABLE = 5.0            # colour differences smaller than this look the same on a model
+DISTINCT = 20.0             # two palette colours closer than this are easily mixed up
 RARE = 3.0                  # handicap for a colour made in hardly any sizes
+NOTHING_THERE = 0.01        # a cell filled less than this is empty
 FAR = 30.0                  # beyond this a colour is simply wrong; more wrong doesn't matter
 
 
@@ -125,7 +127,11 @@ def _keep_sheets(on: np.ndarray, solid: np.ndarray, edges: list[np.ndarray], fra
 
 
 def _join(on: np.ndarray, frac: np.ndarray, drop: float = 0.01) -> np.ndarray:
-    """Link separate parts through the cells that hold the most material between them."""
+    """Link separate parts through the cells that hold the most material between them.
+
+    A leaning straw can cross from one stud to the next without filling either.
+    A small part is dropped only if it takes made-up material to reach it.
+    """
     while True:
         label, count = ndimage.label(on, FACES)
         if count < 2:
@@ -155,19 +161,21 @@ def _join(on: np.ndarray, frac: np.ndarray, drop: float = 0.01) -> np.ndarray:
                 p = (x + dx, y + dy, z + dz)
                 if min(p) < 0 or any(p[a] >= on.shape[a] for a in range(3)):
                     continue
-                step = c + (0.0 if on[p] else 1.3 - frac[p])
+                step = c + (0.0 if on[p] else 1.3 - frac[p] + (frac[p] < NOTHING_THERE))
                 if step < cost[p]:
                     cost[p] = step
                     back[p] = (x, y, z)
                     heapq.heappush(heap, (step, *p))
         if end is None:                      # too far away to reach: leave it out
             return label == main
-        if size[label[end]] < max(2, drop * size[main]) and cost[end] > 1.5:
-            on[label == label[end]] = False
-            continue
+        small, link = label[end], []
         while label[end] != main:
-            on[end] = True
+            link.append(end)
             end = tuple(int(v) for v in back[end])
+        if size[small] < max(2, drop * size[main]) and any(not on[p] and frac[p] < NOTHING_THERE for p in link):
+            on[label == small] = False
+        else:
+            on[tuple(np.array(link).T)] = True
 
 
 def _exposed(solid: np.ndarray) -> np.ndarray:
@@ -257,20 +265,28 @@ def _vivid(lab: np.ndarray) -> np.ndarray:
     return np.column_stack([lab[:, 0], lab[:, 1:] * (wanted / np.maximum(chroma, 1e-6))[:, None]])
 
 
-def _contrast(dims, skin: np.ndarray, lab: np.ndarray, per_stud: float) -> np.ndarray:
-    """Weight surface voxels by how much they differ from their surroundings.
-
-    An eye covers a fraction of one stud. Counted by area it loses to the skin
-    around it; counted by contrast it keeps its cell.
-    """
-    sigma = 0.9 * per_stud
+def _contrast(dims, skin: np.ndarray, lab: np.ndarray, sigma: float) -> np.ndarray:
+    """How much each surface voxel differs from the colour around it."""
     amount = ndimage.gaussian_filter(skin.astype(np.float32), sigma, truncate=2)[skin]
     around = np.empty_like(lab)
     field = np.zeros(dims, np.float32)
     for k in range(3):
         field[skin] = lab[:, k]
         around[:, k] = ndimage.gaussian_filter(field, sigma, truncate=2)[skin] / np.maximum(amount, 1e-6)
-    return 4.0 + np.minimum(np.linalg.norm(lab - around, axis=1), 60.0)
+    return np.linalg.norm(lab - around, axis=1)
+
+
+def _spots(skin: np.ndarray, contrast: np.ndarray) -> list[np.ndarray]:
+    """Small, compact patches of surface that stand out clearly: eyes, buttons, headlights."""
+    field = np.zeros(skin.shape, bool)
+    field[skin] = contrast > 35.0
+    label, count = ndimage.label(field, np.ones((3, 3, 3)))
+    which = label[skin]
+    order = np.argsort(which, kind="stable")
+    groups = np.split(order, np.searchsorted(which[order], np.arange(1, count + 1)))[1:]
+    at = np.argwhere(skin)
+    compact = lambda g: np.linalg.norm(np.ptp(at[g], axis=0) + 1) < 3.0 * np.sqrt(len(g))
+    return [g for g in groups if len(g) > 3 and compact(g)]
 
 
 def _colour_costs(shape: Shape, on: np.ndarray, origin: np.ndarray, scale: np.ndarray) -> np.ndarray:
@@ -288,28 +304,58 @@ def _colour_costs(shape: Shape, on: np.ndarray, origin: np.ndarray, scale: np.nd
     index = index.ravel()
     centre = np.stack([np.bincount(index, lab[:, k]) for k in range(3)], 1) / np.bincount(index)[:, None]
     fit = np.minimum(difference(_vivid(centre)[:, None], palette_lab()[None]), FAR)
-    stand_out = _contrast(shape.solid.shape, skin, lab, float(scale[0]))
+
+    # A detail covers a fraction of one stud. Counted by area it loses to the
+    # surface around it; counted by how much it stands out it keeps its cell.
+    weight_of = 4.0 + np.minimum(_contrast(skin.shape, skin, lab, 0.9 * scale[0]), 60.0)
 
     exposed = _exposed(on)
     n_cells = on.size
-    total = np.zeros((n_cells, fit.shape[1]))
-    weight = np.zeros(n_cells)
     shape3 = np.array(on.shape)
     inside = np.floor(at).astype(np.int64)
+    flat = np.array([on.shape[1] * on.shape[2], on.shape[2], 1])
     # A surface voxel belongs to its own cell, or to the nearest visible neighbour.
+    shares, home, close = [], np.full(len(at), -1), np.full(len(at), np.inf)
     for shift in [(0, 0, 0)] + [tuple(s * int(k == a) for k in range(3)) for a in range(3) for s in (-1, 1)]:
         c = inside + np.array(shift)
         ok = ((c >= 0) & (c < shape3)).all(1)
         ok[ok] = exposed[tuple(c[ok].T)]
-        gap = np.maximum(np.maximum(c - at, at - c - 1), 0).max(1)
+        # Neighbours only count if the voxel is close to them.
+        gap = np.abs(at - (c + 0.5)).max(1) - 0.5
         ok &= gap < 0.5
-        w = np.where(shift == (0, 0, 0), 1.0, 0.15)
-        f = c[ok] @ np.array([on.shape[1] * on.shape[2], on.shape[2], 1])
+        cell = c @ flat
+        shares.append((ok, cell, 1.0 if shift == (0, 0, 0) else 0.15))
+        nearer = ok & (gap < close)
+        home[nearer], close[nearer] = cell[nearer], gap[nearer]
+
+    # An eye that falls across two bricks would be outvoted in both, so a spot
+    # claims as many cells as it has room for, those that hold the most of it.
+    claimed: dict[int, np.ndarray] = {}
+    area = np.bincount(home[home >= 0], minlength=n_cells)
+    wide = _contrast(skin.shape, skin, lab, 2.5 * scale[0])
+    for spot in _spots(skin, wide):
+        cells, amount = np.unique(home[spot], return_counts=True)
+        cells, amount = cells[cells >= 0], amount[cells >= 0]
+        if not len(cells):
+            continue
+        best = np.argsort(-amount)
+        share = len(spot) / area[cells[best[0]]]            # its size in cells
+        if share * wide[spot].mean() < 25.0 or share > 4.0:
+            continue
+        for c in cells[best[:max(1, round(share))]]:
+            claimed.setdefault(int(c), fit[index[spot]].mean(0))
+        weight_of[spot] = 0.0                               # what spilled into other cells doesn't count there
+
+    total = np.zeros((n_cells, fit.shape[1]))
+    weight = np.zeros(n_cells)
+    for ok, cell, w in shares:
         for k in range(fit.shape[1]):
-            total[:, k] += np.bincount(f, w * stand_out[ok] * fit[index[ok], k], minlength=n_cells)
-        weight += np.bincount(f, w * stand_out[ok], minlength=n_cells)
+            total[:, k] += np.bincount(cell[ok], w * weight_of[ok] * fit[index[ok], k], minlength=n_cells)
+        weight += np.bincount(cell[ok], w * weight_of[ok], minlength=n_cells)
     known = weight > 0
     total[known] /= weight[known, None]
+    for c, costs in claimed.items():
+        total[c], known[c] = costs, True
     total = total.reshape(on.shape + (-1,))
     known = known.reshape(on.shape)
     if not known.all():
@@ -319,7 +365,7 @@ def _colour_costs(shape: Shape, on: np.ndarray, origin: np.ndarray, scale: np.nd
 
 
 @njit(cache=True, nogil=True)
-def _smooth(cost, exposed, choice, pick, strength, rounds):
+def _smooth(cost, extra, exposed, choice, pick, strength, rounds):
     """Let each cell reconsider its colour given its neighbours (iterated conditional modes)."""
     nx, ny, nz, _ = cost.shape
     for _ in range(rounds):
@@ -331,7 +377,7 @@ def _smooth(cost, exposed, choice, pick, strength, rounds):
                         continue
                     best, low = choice[x, y, z], 1e18
                     for k in pick:
-                        e = cost[x, y, z, k]
+                        e = cost[x, y, z, k] + extra[k]
                         for dx in (-1, 0, 1):
                             for dy in (-1, 0, 1):
                                 for dz in (-1, 0, 1):
@@ -368,42 +414,58 @@ def choose_colours(cells: Cells, cost: np.ndarray, style: str, limit: int = 12, 
     price = 20 + 0.008 * len(c)                         # what one more colour has to be worth
 
     # Greedy: keep adding the colour that helps most until another barely helps.
-    # Improvements too small to notice don't count, or a plain yellow duck
-    # would come out in patches of two nearly identical yellows.
-    chosen: list[int] = []
-    current = np.full(len(c), FAR * 2)
+    # Improvements too small to notice don't count, and a colour hardly different
+    # from one already there counts for less, or a plain yellow duck would come
+    # out in patches of two nearly identical yellows.
+    lab = palette_lab()[options]
+    apart = np.minimum(difference(lab[:, None], lab[None]) / DISTINCT, 1.0)
+
+    def worth(having: list[int]) -> np.ndarray:
+        """What each colour would add to the ones there are."""
+        if not having:
+            return -c.sum(0)
+        gain = _worth(c[:, having].min(1)[:, None] - c).sum(0) * apart[:, having].min(1) ** 2
+        gain[having] = -np.inf
+        return gain
+
+    chosen = [int(np.argmax(worth([])))]
     while len(chosen) < limit:
-        gain = _worth(current[:, None] - c).sum(0) if chosen else (current[:, None] - c).sum(0)
+        gain = worth(chosen)
         k = int(np.argmax(gain))
-        if chosen and gain[k] < price:
+        if gain[k] < price:
             break
         chosen.append(k)
-        current = np.minimum(current, c[:, k])
     # The first picks were made before the others were known, so reconsider each.
     for _ in range(3):
         before = list(chosen)
         for i in range(len(chosen)):
-            rest = chosen[:i] + chosen[i + 1:]
-            base = c[:, rest].min(1) if rest else np.full(len(c), FAR * 2)
-            total = np.minimum(base[:, None], c).sum(0)
-            total[rest] = np.inf
-            k = int(np.argmin(total))
-            if total[k] < total[chosen[i]] - 1e-6:
+            gain = worth(chosen[:i] + chosen[i + 1:])
+            k = int(np.argmax(gain))
+            if gain[k] > gain[chosen[i]] + 1e-6:
                 chosen[i] = k
         i = 0
         while len(chosen) > 1 and i < len(chosen):
-            rest = c[:, chosen[:i] + chosen[i + 1:]].min(1)
-            if _worth(rest - c[:, chosen[i]]).sum() < price:
+            if worth(chosen[:i] + chosen[i + 1:])[chosen[i]] < price:
                 chosen.pop(i)
             else:
                 i += 1
         if chosen == before:
             break
 
+    # A cell that could be either goes to the more common colour: warm light on
+    # a yellow duck shouldn't leave orange specks.
+    used = np.bincount(np.argmin(c[:, chosen], axis=1), minlength=len(chosen))
+    extra = np.zeros(len(colours()))
+    for i, k in enumerate(chosen):
+        extra[options[k]] = min(1.5 * np.log(used.max() / max(used[i], 1)), 6.0)
+        bigger = [j for m, j in enumerate(chosen) if (used[m], -m) > (used[i], -i)]
+        if bigger:
+            extra[options[k]] = max(extra[options[k]], NOTICEABLE * (1 - apart[k, bigger].min()))
+
     pick = options[chosen]
     choice = np.full(cells.solid.shape, -1, np.int16)
-    choice[exposed] = pick[np.argmin(c[:, chosen], axis=1)]
-    choice = _smooth(cost, exposed, choice, pick.astype(np.int64), smooth, 8)
+    choice[exposed] = pick[np.argmin(c[:, chosen] + extra[pick], axis=1)]
+    choice = _smooth(cost, extra, exposed, choice, pick.astype(np.int64), smooth, 8)
     return Cells(cells.solid, choice, cells.height)
 
 
