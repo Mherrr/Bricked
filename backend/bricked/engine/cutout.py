@@ -9,9 +9,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .weights import fetch
+from .weights import SIDE, cutout_model
 
-SIDE = 1024
 _lock = threading.Lock()
 _session = None
 
@@ -31,7 +30,7 @@ def _model():
                 opts.intra_op_num_threads = threads
             wanted = ("CUDAExecutionProvider", "CPUExecutionProvider")
             providers = [p for p in wanted if p in ort.get_available_providers()]
-            _session = ort.InferenceSession(str(fetch("isnet-general-use.onnx")), opts, providers=providers)
+            _session = ort.InferenceSession(str(cutout_model()), opts, providers=providers)
     return _session
 
 

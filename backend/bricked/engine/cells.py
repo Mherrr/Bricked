@@ -13,6 +13,8 @@ from .parts import colours, difference, palette_lab, to_lab
 from .shape import FACES, Shape
 
 SMOOTH = 5.0                # how much two touching cells prefer to match, in colour-difference units
+NOTICEABLE = 5.0            # colour differences smaller than this look the same on a model
+RARE = 3.0                  # handicap for a colour made in hardly any sizes
 FAR = 30.0                  # beyond this a colour is simply wrong; more wrong doesn't matter
 
 
@@ -21,7 +23,6 @@ class Cells:
     solid: np.ndarray       # bool (nx, ny, nz)
     colour: np.ndarray      # int16 index into the palette; -1 where nobody can see it
     height: float           # cell height in studs
-    studs_per_voxel: float
 
 
 def _fractions(solid: np.ndarray, edges: list[np.ndarray]) -> np.ndarray:
@@ -92,6 +93,37 @@ def _cover_thin(vox, cell_of, size, on, frac, shape):
     return added
 
 
+def _keep_sheets(on: np.ndarray, solid: np.ndarray, edges: list[np.ndarray], frac: np.ndarray) -> np.ndarray:
+    """Turn on one layer of cells along thin walls (a cup, a sail, a glass door).
+
+    A sheet thinner than half a cell never fills one, yet it crosses the whole
+    cell. Seen along its normal it covers most of the cell's face.
+    """
+    starts = [np.searchsorted(np.arange(n) + 0.5, e[:-1]).clip(0, n - 1) for n, e in zip(solid.shape, edges)]
+    out = on.copy()
+    for a in range(3):
+        face = np.logical_or.reduceat(solid, starts[a], axis=a).astype(np.float32)
+        for b in range(3):
+            if b != a:
+                size = np.diff(np.append(starts[b], solid.shape[b]))
+                shape = [-1 if k == b else 1 for k in range(3)]
+                face = np.add.reduceat(face, starts[b], axis=b) / np.maximum(size, 1).reshape(shape)
+        thin = np.moveaxis((face >= 0.6) & ~on, a, 0)
+        solid_line, fill, target = np.moveaxis(on, a, 0), np.moveaxis(frac, a, 0), np.moveaxis(out, a, 0)
+        n = len(thin)
+        for i in range(n):
+            here = thin[i]
+            if not here.any():
+                continue
+            before = solid_line[i - 1] if i else np.zeros_like(here)
+            after = solid_line[i + 1] if i < n - 1 else np.zeros_like(here)
+            # A sheet that straddles two cells goes to the fuller one.
+            left = np.where(thin[i - 1], fill[i - 1], -1) if i else np.full(here.shape, -1.0)
+            right = np.where(thin[i + 1], fill[i + 1], -1) if i < n - 1 else np.full(here.shape, -1.0)
+            target[i] |= here & ~before & ~after & (fill[i] >= left) & (fill[i] > right)
+    return out
+
+
 def _join(on: np.ndarray, frac: np.ndarray, drop: float = 0.01) -> np.ndarray:
     """Link separate parts through the cells that hold the most material between them."""
     while True:
@@ -144,42 +176,74 @@ def _exposed(solid: np.ndarray) -> np.ndarray:
     return solid & ~hidden
 
 
-def _layout(shape: Shape, size: float, height: float):
-    """Cell boundaries in voxel units, for the grid position that keeps the most shape."""
-    dims = np.array(shape.solid.shape, float)
-    per_stud = dims.max() / size
+def _ground_feet(on: np.ndarray, reach: int) -> np.ndarray:
+    """Lengthen legs that end just short of the table, so the model doesn't wobble."""
+    for y in range(1, min(reach, on.shape[1] - 1) + 1):
+        label, count = ndimage.label(on[:, y])
+        resting = np.unique(label[on[:, y] & on[:, y - 1]])
+        for k in range(1, count + 1):
+            if k not in resting:
+                on[:, :y][np.repeat((label == k)[:, None], y, axis=1)] = True
+    return on
+
+
+def _snap(solid: np.ndarray, axis: int, cell: float, resting: bool) -> np.ndarray:
+    """Cell boundaries along one axis, nudged so that flat faces fall between bricks.
+
+    A wall that ends halfway through a stud is a coin toss for every stud along
+    it and comes out striped. Stretching the grid by up to 4% and sliding it
+    makes most walls land on a boundary, and nobody can see the difference.
+    """
+    n = solid.shape[axis]
+    lines = np.moveaxis(solid, axis, 0).reshape(n, -1).astype(np.float32)
+    table = np.vstack([np.zeros((1, lines.shape[1]), np.float32), lines.cumsum(0)])
     best = None
-    edges_y = np.arange(0, int(np.ceil(dims[1] / (per_stud * height))) + 1) * per_stud * height
-    for px in (0.0, 0.5):
-        for pz in (0.0, 0.5):
-            edges = [None, edges_y, None]
-            for a, phase in ((0, px), (2, pz)):
-                half = int(np.ceil(dims[a] / 2 / per_stud + phase))
-                edges[a] = dims[a] / 2 + (np.arange(-half, half + 1) + phase) * per_stud
-            frac = _fractions(shape.solid, edges)
-            fit = np.abs(frac - (frac >= 0.5)).sum()
-            if best is None or fit < best[0] - 1e-9:
-                best = (fit, frac, edges)
-    return best[1], best[2], per_stud
+    for stretch in (1.0, 0.98, 1.02, 0.96, 1.04):
+        step = cell * stretch
+        for phase in (0.0,) if resting else np.arange(8) / 8:
+            if resting:
+                edges = np.arange(0, np.ceil(n / step - 1e-6) + 1) * step
+            else:
+                half = np.ceil(n / 2 / step) + 1
+                edges = n / 2 + (np.arange(-half, half + 1) + phase) * step
+            e = np.clip(edges, 0, n)
+            low = np.minimum(e.astype(int), n - 1)
+            t = (e - low)[:, None].astype(np.float32)
+            share = np.diff(table[low] * (1 - t) + table[low + 1] * t, axis=0) / step
+            unsure = np.minimum(share, 1 - share).sum() * step + abs(stretch - 1) * 0.25 * lines.sum() / n * cell
+            if best is None or unsure < best[0] - 1e-6:
+                best = (unsure, edges)
+    edges = best[1]
+    inside = np.flatnonzero((edges[1:] > 0) & (edges[:-1] < n))
+    return edges[inside[0]:inside[-1] + 2]
+
+
+def _layout(shape: Shape, size: float, height: float):
+    """Filled share of every cell, and the cell boundaries in voxel units."""
+    per_stud = max(shape.solid.shape) / size
+    edges = [_snap(shape.solid, a, per_stud * (height if a == 1 else 1), a == 1) for a in range(3)]
+    return _fractions(shape.solid, edges), edges
 
 
 def to_cells(shape: Shape, size: int, height: float) -> tuple[Cells, np.ndarray]:
     """Cells for a model ``size`` studs along its longest side, and each cell's colour costs."""
-    frac, edges, per_stud = _layout(shape, size, height)
-    on = frac >= 0.5
-    scale = np.array([per_stud, per_stud * height, per_stud])
+    frac, edges = _layout(shape, size, height)
+    on = _keep_sheets(frac >= 0.5, shape.solid, edges, frac)
+    scale = np.array([e[1] - e[0] for e in edges])
     origin = np.array([e[0] for e in edges])
     vox = (np.argwhere(shape.solid) + 0.5 - origin) / scale
     cell = np.minimum(np.maximum(vox.astype(np.int64), 0), np.array(on.shape) - 1)
     flat = cell[:, 0] * on.shape[1] * on.shape[2] + cell[:, 1] * on.shape[2] + cell[:, 2]
     _cover_thin(vox, flat, 1 / scale, on, frac, on.shape)
     on = _join(on, frac)
+    first = int(np.flatnonzero(on.any(axis=(0, 2)))[0])
+    on[:, first:] = _ground_feet(on[:, first:], 1 if height > 1 else 2)
     box = [np.flatnonzero(on.any(axis=tuple(b for b in range(3) if b != a))) for a in range(3)]
     crop = tuple(slice(b[0], b[-1] + 1) for b in box)
     offset = np.array([b[0] for b in box])
     on = on[crop]
     cost = _colour_costs(shape, on, origin + offset * scale, scale)
-    return Cells(on, np.full(on.shape, -1, np.int16), height, 1 / per_stud), cost
+    return Cells(on, np.full(on.shape, -1, np.int16), height), cost
 
 
 def _vivid(lab: np.ndarray) -> np.ndarray:
@@ -287,32 +351,57 @@ def _smooth(cost, exposed, choice, pick, strength, rounds):
     return choice
 
 
-def choose_colours(cells: Cells, cost: np.ndarray, usable: np.ndarray, limit: int = 12, smooth: float = SMOOTH) -> Cells:
-    """Pick a small set of colours that suits the whole model, then colour every visible cell.
+def _worth(better: np.ndarray) -> np.ndarray:
+    """Value of a colour improvement: nothing if it can't be noticed, more if it is striking (an eye)."""
+    return np.maximum(better - NOTICEABLE, 0) * (1 + np.maximum(better, 0) / 10)
 
-    ``usable`` marks palette colours that exist in the pieces being used.
-    """
+
+def choose_colours(cells: Cells, cost: np.ndarray, style: str, limit: int = 12, smooth: float = SMOOTH) -> Cells:
+    """Pick a small set of colours that suits the whole model, then colour every visible cell."""
     exposed = _exposed(cells.solid)
-    c = cost[exposed]
-    options = np.flatnonzero(usable)
+    kind = "plate" if style == "plates" else "brick"
+    # Only colours sold as a 1x1, so that any single cell can be filled. Colours
+    # that come in few sizes cost more pieces and are harder to find.
+    options = np.array([i for i, c in enumerate(colours()) if "1x1" in c[kind]])
+    sizes = np.array([len(colours()[i][kind]) for i in options])
+    c = cost[exposed][:, options] + RARE * (1 - sizes / sizes.max())
+    price = 20 + 0.008 * len(c)                         # what one more colour has to be worth
+
+    # Greedy: keep adding the colour that helps most until another barely helps.
+    # Improvements too small to notice don't count, or a plain yellow duck
+    # would come out in patches of two nearly identical yellows.
     chosen: list[int] = []
     current = np.full(len(c), FAR * 2)
-    # Greedy: keep adding the colour that helps most until another barely helps.
     while len(chosen) < limit:
-        gain = np.maximum(current[:, None] - c[:, options], 0).sum(0)
+        gain = _worth(current[:, None] - c).sum(0) if chosen else (current[:, None] - c).sum(0)
         k = int(np.argmax(gain))
-        if chosen and gain[k] < 30 + 0.02 * len(c):
+        if chosen and gain[k] < price:
             break
-        chosen.append(int(options[k]))
-        current = np.minimum(current, c[:, options[k]])
-    pick = np.array(chosen)
+        chosen.append(k)
+        current = np.minimum(current, c[:, k])
+    # The first picks were made before the others were known, so reconsider each.
+    for _ in range(3):
+        before = list(chosen)
+        for i in range(len(chosen)):
+            rest = chosen[:i] + chosen[i + 1:]
+            base = c[:, rest].min(1) if rest else np.full(len(c), FAR * 2)
+            total = np.minimum(base[:, None], c).sum(0)
+            total[rest] = np.inf
+            k = int(np.argmin(total))
+            if total[k] < total[chosen[i]] - 1e-6:
+                chosen[i] = k
+        i = 0
+        while len(chosen) > 1 and i < len(chosen):
+            rest = c[:, chosen[:i] + chosen[i + 1:]].min(1)
+            if _worth(rest - c[:, chosen[i]]).sum() < price:
+                chosen.pop(i)
+            else:
+                i += 1
+        if chosen == before:
+            break
+
+    pick = options[chosen]
     choice = np.full(cells.solid.shape, -1, np.int16)
-    choice[exposed] = pick[np.argmin(c[:, pick], axis=1)]
+    choice[exposed] = pick[np.argmin(c[:, chosen], axis=1)]
     choice = _smooth(cost, exposed, choice, pick.astype(np.int64), smooth, 8)
-    return Cells(cells.solid, choice, cells.height, cells.studs_per_voxel)
-
-
-def usable_colours(kind: str) -> np.ndarray:
-    """Colours that come as a 1x1 of this kind, so that any single cell can be filled."""
-    kinds = ("brick", "plate") if kind == "plates" else ("brick",)
-    return np.array([any("1x1" in c[k] for k in kinds[-1:]) for c in colours()])
+    return Cells(cells.solid, choice, cells.height)

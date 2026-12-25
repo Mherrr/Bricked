@@ -25,6 +25,11 @@ PLATES = {
     "2x2": ["3022"], "2x3": ["3021"], "2x4": ["3020"], "2x6": ["3795"], "2x8": ["3034"],
     "4x4": ["3031"], "4x6": ["3032"], "4x8": ["3035"],
 }
+# single plates big enough to stand a model on
+STANDS = {
+    "4x4": ["3031"], "4x6": ["3032"], "4x8": ["3035"], "6x6": ["3958"], "6x8": ["3036"], "6x10": ["3033"], "6x12": ["3028"],
+    "8x8": ["41539"], "6x14": ["3456"], "6x16": ["3027"], "8x16": ["92438"], "16x16": ["91405"],
+}
 OUT = Path(__file__).resolve().parents[1] / "backend/bricked/engine/parts.json"
 
 
@@ -35,7 +40,8 @@ def main(path: str) -> None:
         rows = db.execute(
             f"select ext_id from {table} where {key}=? and ext_system=? order by is_export_id desc, rowid", (value, system)
         ).fetchall()
-        return rows[0][0] if rows else None
+        codes = [r[0] for r in rows]
+        return value if value in codes else codes[0] if codes else None
 
     sets = {}
     for part, colour, n in db.execute(
@@ -49,7 +55,7 @@ def main(path: str) -> None:
         if any(w in name for w in ("Chrome", "Glitter", "Metallic", "Pearl", "Glow", "Speckle", "Modulex", "Flat Silver", "HO ", "Milky", "Duplo", "[")):
             continue
         have = {kind: [s for s, nums in shapes.items() if sum(sets.get((p, cid), 0) for p in nums) >= MIN_SETS]
-                for kind, shapes in (("brick", BRICKS), ("plate", PLATES))}
+                for kind, shapes in (("brick", BRICKS), ("plate", PLATES), ("stand", STANDS))}
         bl, ld = code("color_mappings", "id", cid, "BL"), code("color_mappings", "id", cid, "LD")
         if ("1x1" not in have["brick"] and "1x1" not in have["plate"]) or bl is None or ld is None:
             continue
@@ -57,10 +63,10 @@ def main(path: str) -> None:
 
     def parts(shapes):
         return {s: {"part": n[0], "bricklink": code("part_mappings", "part_num", n[0], "BL") or n[0],
-                    "ldraw": code("part_mappings", "part_num", n[0], "LD") or n[0]} for s, n in shapes.items()}
+                    "ldraw": n[0]} for s, n in shapes.items()}      # old numbers redirect to current files
 
     table = {"source": "Rebrickable catalogue (rebrickable.com/downloads)", "since": SINCE,
-             "bricks": parts(BRICKS), "plates": parts(PLATES), "colours": colours}
+             "bricks": parts(BRICKS), "plates": parts(PLATES), "stands": parts(STANDS), "colours": colours}
     text = json.dumps(table, indent=1)
     OUT.write_text(text + "\n")
     print(f"{len(colours)} colours, {sum(len(c['brick']) for c in colours)} bricks and "
