@@ -21,6 +21,7 @@ import numpy as np
 from numba import njit, prange
 
 from .cameras import AZ, EL, LOGD, ROLL, U, V, Cameras
+from .cutout import MAYBE, SURE
 
 NP = 6
 WORK_SIZE = 384
@@ -65,10 +66,12 @@ def outlines(alphas: list[np.ndarray], per_view: int = 160, size: int = WORK_SIZ
     pad = int(PAD * size)
     sdf, pts, own = [], [], []
     for i, a in enumerate(alphas):
-        m = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA) >= 128
+        m = cv2.resize(a, (w, h), interpolation=cv2.INTER_AREA) >= SURE
+        loose = cv2.resize(((a >= MAYBE) & (a < SURE)).astype(np.uint8) * 255, (w, h), interpolation=cv2.INTER_AREA) >= 128
         # Extending the border means a cropped object reads as "carries on out
-        # of frame" rather than "ends exactly here".
-        b = cv2.copyMakeBorder(m.astype(np.uint8), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        # of frame" rather than "ends exactly here". Landing on an uncertain bit
+        # is no contradiction, but its outline isn't evidence either.
+        b = cv2.copyMakeBorder((m | loose).astype(np.uint8), pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         inside = cv2.distanceTransform(b, cv2.DIST_L2, 5)
         outside = cv2.distanceTransform(1 - b, cv2.DIST_L2, 5)
         sdf.append(np.where(b > 0, inside - 0.5, 0.5 - outside).astype(np.float32))

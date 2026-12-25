@@ -11,6 +11,8 @@ import numpy as np
 
 from .weights import SIDE, cutout_model
 
+SURE, MAYBE = 128, 96       # mask values: at least SURE is the object, MAYBE could belong to it
+
 _lock = threading.Lock()
 _session = None
 
@@ -54,18 +56,34 @@ def predict(image: np.ndarray) -> np.ndarray:
 
 
 def clean(alpha: np.ndarray) -> np.ndarray:
-    """Keep the main object: the biggest piece, favouring the middle of the frame."""
-    solid = (alpha >= 128).astype(np.uint8)
+    """Keep the main object, and mark loose bits near it as uncertain.
+
+    The main object is the biggest piece, favouring the middle of the frame. A
+    separate bit close by may be a lamp whose chain was too thin to see, or
+    just something else on the table. One photo can't tell, so it gets the
+    value ``MAYBE``: it never contradicts the other photos, and it only becomes
+    part of the model if enough of them show it attached.
+    """
+    solid = (alpha >= SURE).astype(np.uint8)
     count, label, stats, centre = cv2.connectedComponentsWithStats(solid)
     if count < 2:
         return np.zeros_like(alpha)
     h, w = alpha.shape
     away = np.hypot((centre[1:, 0] - w / 2) / w, (centre[1:, 1] - h / 2) / h)
     main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA] * np.exp(-4 * away ** 2)))
-    # Soft edge pixels stay when they belong to the kept piece.
-    near = cv2.dilate((label == main).astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
-    other = (label > 0) & (label != main)
-    return np.where(near & ~other, alpha, 0).astype(np.uint8)
+    body = (label == main).astype(np.uint8)
+    # Soft edge pixels stay when they belong to the kept piece, below the level that means "maybe".
+    near = cv2.dilate(body, np.ones((7, 7), np.uint8)) > 0
+    out = np.where(body > 0, alpha, np.where(near, np.minimum(alpha, MAYBE // 2), 0)).astype(np.uint8)
+    size = stats[main]
+    reach = 0.35 * np.hypot(size[cv2.CC_STAT_WIDTH], size[cv2.CC_STAT_HEIGHT])
+    gap = cv2.distanceTransform(1 - body, cv2.DIST_L2, 5)
+    for k in range(1, count):
+        if k != main and stats[k, cv2.CC_STAT_AREA] > 0.002 * size[cv2.CC_STAT_AREA]:
+            piece = label == k
+            if gap[piece].min() < reach:
+                out[piece] = MAYBE
+    return out
 
 
 def cut_out(image: np.ndarray) -> Cutout:
@@ -73,7 +91,7 @@ def cut_out(image: np.ndarray) -> Cutout:
 
 
 def assess(mask: np.ndarray) -> Cutout:
-    solid = mask >= 128
+    solid = mask >= SURE
     h, w = mask.shape
     share = float(solid.mean())
     if share < 0.004:

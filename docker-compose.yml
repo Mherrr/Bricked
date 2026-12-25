@@ -1,0 +1,57 @@
+# Everything needed to put Bricked online on one machine:
+#
+#   cp .env.example .env      # set the address and a database password
+#   docker compose up -d --build
+#
+# Caddy gets and renews the HTTPS certificate by itself. Phones only allow
+# the camera and motion sensors on HTTPS pages, so this part isn't optional.
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bricked
+      POSTGRES_DB: bricked
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bricked"]
+      interval: 5s
+      retries: 12
+
+  web: &app
+    build: .
+    image: bricked
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment: &settings
+      DATABASE_URL: postgresql://bricked:${POSTGRES_PASSWORD}@db:5432/bricked
+      BRICKED_SECURE_COOKIES: "1"
+      BRICKED_TRUSTED_PROXIES: "1"
+      BRICKED_BUILDS_PER_DAY: ${BUILDS_PER_DAY:-30}
+    volumes: [files:/data]
+
+  worker:
+    <<: *app
+    command: python -m bricked.server.worker
+    healthcheck: { disable: true }
+    # Raise this on a bigger machine. Each worker needs about 1.5 GB of memory.
+    deploy: { replicas: 1 }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [web]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  db:
+  files:
+  caddy:

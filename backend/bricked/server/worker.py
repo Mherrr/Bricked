@@ -75,7 +75,20 @@ def tidy() -> None:
         storage.delete_folder(folder)
 
 
+def _get_ready() -> None:
+    """Load the model and compile the numeric code now, so the first person doesn't wait for it."""
+    from ..engine.sample import warm_up
+
+    start = time.monotonic()
+    try:
+        warm_up()
+        log.info("ready in %.0f s", time.monotonic() - start)
+    except Exception:  # noqa: BLE001 - a job will show the same problem to someone who can act on it
+        log.exception("could not warm up")
+
+
 def loop(stop: threading.Event) -> None:
+    _get_ready()
     next_tidy = 0.0
     while not stop.is_set():
         try:
@@ -95,7 +108,6 @@ def main() -> None:
     stop = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: stop.set())
-    log.info("worker ready")
     loop(stop)
 
 

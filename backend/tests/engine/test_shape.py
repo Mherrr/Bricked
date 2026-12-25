@@ -1,11 +1,12 @@
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from bricked.engine import carve, colour
 from bricked.engine.cameras import rotation
 from bricked.engine.photos import Shot
 from bricked.engine.pipeline import reconstruct
-from bricked.engine.cutout import assess
+from bricked.engine.cutout import MAYBE, assess, clean
 from bricked.engine.shape import Shape, best_yaw
 from bricked.engine.solve import CaptureError, assign_rings, solve
 
@@ -143,3 +144,33 @@ def test_crooked_box_is_straightened():
     assert abs(abs(np.degrees(best_yaw(solid))) - 20) <= 2
     disc = np.repeat((x ** 2 + z ** 2 < 40 ** 2)[:, None], 10, axis=1)
     assert best_yaw(disc) == 0
+
+
+@pytest.mark.parametrize("attached, kept", [(range(0, 16, 2), True), ([], False)])
+def test_loose_bits_need_enough_photos_that_show_them_attached(attached, kept):
+    """A lamp on a thin chain comes loose in some cut-outs; a coin on the table is loose in all of them."""
+    n = 72
+    x, y, z = np.meshgrid(*[(np.arange(n) + 0.5) / n * 2 - 1] * 3, indexing="ij")
+    body = (np.abs(x + 0.2) < 0.3) & (np.abs(z) < 0.2) & (np.abs(y) < 0.7)
+    bit = (x - 0.55) ** 2 + (y - 0.1) ** 2 + z ** 2 < 0.17 ** 2
+    both, alone = (Shape(s, np.full((n, n, n, 3), 90, np.uint8)) for s in (body | bit, body))
+    cams = cameras(seed=9)
+    shots, masks = photograph(both, cams)
+    _, bodies = photograph(alone, cams)
+    for i, (m, b) in enumerate(zip(masks, bodies)):
+        if i not in attached:
+            m[(m > 0) & (b == 0)] = MAYBE
+    found, solid, *_ = rebuild(shots, masks)
+    assert found.dropped == []
+    pieces = ndimage.label(solid)[1]
+    assert (pieces == 2) is kept
+
+
+def test_clean_marks_nearby_bits_and_ignores_distant_ones():
+    alpha = np.zeros((400, 400), np.uint8)
+    alpha[100:300, 150:250] = 255
+    alpha[180:200, 270:290] = 255       # close by
+    alpha[5:25, 5:25] = 255             # far corner
+    alpha[100:300, 249] = 140           # soft edge
+    out = clean(alpha)
+    assert (out[185, 275], out[10, 10], out[200, 200], out[150, 249]) == (MAYBE, 0, 255, 140)

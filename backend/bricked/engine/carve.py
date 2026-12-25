@@ -10,6 +10,7 @@ from numba import njit, prange
 from scipy import ndimage
 
 from .cameras import EL, LOGD, Cameras
+from .cutout import MAYBE, SURE
 from .shape import Shape, best_yaw, biggest, spread, surface, trim
 
 DETAIL = 160                # voxels along the longest side
@@ -43,7 +44,7 @@ def _stack(masks: list[np.ndarray], grow: np.ndarray) -> tuple[np.ndarray, np.nd
     dims = np.array([m.shape for m in masks])
     out = np.zeros((len(masks), *dims.max(0)), np.bool_)
     for i, m in enumerate(masks):
-        away = cv2.distanceTransform((m < 128).astype(np.uint8), cv2.DIST_L2, 5)
+        away = cv2.distanceTransform((m < MAYBE).astype(np.uint8), cv2.DIST_L2, 5)
         out[i, :m.shape[0], :m.shape[1]] = away <= grow[i]
     return out, dims
 
@@ -138,12 +139,20 @@ def real_pieces(solid, axes, step, cams: Cameras, masks) -> np.ndarray:
         return _entry_heights(P, cams.f, pts, step, (side, side), scale) >= 0
 
     body = footprint(surface(label == main))
+    sure = np.zeros_like(body)
+    for v, m in enumerate(masks):
+        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= SURE
+        sure[v, :small.shape[0], :small.shape[1]] = small
+    pixels = lambda area: area.reshape(len(P), -1).sum(1)
     for k in np.argsort(-size):
         if k == main or size[k] < 0.002 * size[main]:
             continue
-        alone = footprint(label == k) & ~body
-        share = alone.reshape(len(P), -1).sum(1) / np.maximum(footprint(label == k).reshape(len(P), -1).sum(1), 1)
-        keep[k] = (share > 0.3).mean() > 0.25
+        own = footprint(label == k)
+        # Only photos that see the piece beside the body can say anything about it.
+        beside = own & ~body
+        telling = pixels(beside) > 0.3 * pixels(own)
+        seen = pixels(beside & sure) > 0.5 * pixels(beside)
+        keep[k] = telling.sum() >= 2 and seen[telling].mean() >= 0.25
     return keep[label]
 
 
@@ -156,7 +165,7 @@ def explained(solid, axes, step, cams: Cameras, masks) -> np.ndarray:
     seen = _entry_heights(cams.matrices(), cams.f, pts, step, (side, side), scale) >= 0
     out = np.zeros(len(masks))
     for v, m in enumerate(masks):
-        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= 128
+        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= SURE
         out[v] = (seen[v][:small.shape[0], :small.shape[1]] & small).sum() / max(small.sum(), 1)
     return out
 
@@ -177,7 +186,7 @@ def find_floor(solid, axes, step, cams: Cameras, masks) -> float:
     top = _entry_heights(cams.matrices(), cams.f, pts, step, (side, side), scale)
     touch, tilt = [], []
     for v, m in enumerate(masks):
-        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= 128
+        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= SURE
         seen = top[v][:small.shape[0], :small.shape[1]][small]
         heights = np.sort(pts[seen[seen >= 0], 1])
         if len(heights) >= 50:
