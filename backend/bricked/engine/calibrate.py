@@ -139,16 +139,28 @@ def _sample(D, u, v, pad):
 
 
 @njit(fastmath=True, cache=True)
-def _lowest(P, A, f, cx, cy, sdf, pad, X, skip, active):
-    best, arg = 1e9, -1
-    for j in range(len(P)):
-        if j == skip or not active[j]:
-            continue
-        u, v = _pixel(P[j], A[j], f[j], cx[j], cy[j], X)
-        s = _sample(sdf[j], u, v, pad)
-        if s < best:
-            best, arg = s, j
-    return best, arg
+def _along(L, sdf, pad, f, cx, cy, order, count, z, floor):
+    """Lowest signed distance over the other views at depth ``z`` on one ray.
+
+    Stops as soon as the value drops to ``floor``: the search only wants the
+    highest such minimum, so anything below the best so far can't matter. The
+    view that caused the stop moves to the front, where it will usually stop
+    the next sample too.
+    """
+    low = 1e9
+    for k in range(count):
+        j = order[k]
+        c = L[j, 4] + L[j, 5] * z
+        if c < 1e-3:
+            c = 1e-3
+        s = _sample(sdf[j], f[j] * (L[j, 0] + L[j, 1] * z) / c + cx[j], f[j] * (L[j, 2] + L[j, 3] * z) / c + cy[j], pad)
+        if s < low:
+            low = s
+            if low <= floor:
+                order[k] = order[0]
+                order[0] = j
+                return low
+    return low
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -156,8 +168,11 @@ def misses(P, f, cx, cy, sdf, pad, pts, owner, active, samples, reach):
     """For each outline sample: the best achievable miss, its depth, and which views limit it."""
     n, m = len(P), len(pts)
     A = np.zeros((n, 3, 3))
+    T = np.zeros((n, 3))
     for i in range(n):
         _axes(P[i], A[i])
+        d = np.exp(P[i, LOGD])
+        T[i, 0], T[i, 1], T[i, 2] = (P[i, U] - cx[i]) / f[i] * d, (P[i, V] - cy[i]) / f[i] * d, d
     out = np.zeros(m)
     depth = np.zeros(m)
     limit = np.full((m, 2), -1)
@@ -166,16 +181,31 @@ def misses(P, f, cx, cy, sdf, pad, pts, owner, active, samples, reach):
         i = owner[q]
         if not active[i]:
             continue
-        X = np.zeros(3)
-        d = np.exp(P[i, LOGD])
+        # A point on this ray is X0 + z * X1, so in every other camera its
+        # coordinates are straight lines in z: six numbers per view.
+        a, b = (pts[q, 0] - cx[i]) / f[i], (pts[q, 1] - cy[i]) / f[i]
+        L = np.zeros((n, 6))
+        order = np.zeros(n, np.int64)
+        count = 0
+        for j in range(n):
+            if j == i or not active[j]:
+                continue
+            order[count] = j
+            count += 1
+            for r in range(3):
+                x0 = x1 = 0.0
+                for k in range(3):
+                    x0 -= A[j, r, k] * (A[i, 0, k] * T[i, 0] + A[i, 1, k] * T[i, 1] + A[i, 2, k] * T[i, 2])
+                    x1 += A[j, r, k] * (A[i, 0, k] * a + A[i, 1, k] * b + A[i, 2, k])
+                L[j, 2 * r], L[j, 2 * r + 1] = x0 + T[j, r], x1
+        d = T[i, 2]
         lo, step = d - reach, 2 * reach / (samples - 1)
         best, at = -1e9, d
         for k in range(samples):
             z = lo + k * step
             if z < 1e-2:
                 continue
-            _world(P[i], A[i], f[i], cx[i], cy[i], pts[q, 0], pts[q, 1], z, X)
-            s, _ = _lowest(P, A, f, cx, cy, sdf, pad, X, i, active)
+            s = _along(L, sdf, pad, f, cx, cy, order, count, z, best)
             if s > best:
                 best, at = s, z
         # The field along the ray is close to piecewise linear: shrink around the peak.
@@ -184,35 +214,34 @@ def misses(P, f, cx, cy, sdf, pad, pts, owner, active, samples, reach):
             for z in (at - step, at + step):
                 if z < 1e-2:
                     continue
-                _world(P[i], A[i], f[i], cx[i], cy[i], pts[q, 0], pts[q, 1], z, X)
-                s, _ = _lowest(P, A, f, cx, cy, sdf, pad, X, i, active)
+                s = _along(L, sdf, pad, f, cx, cy, order, count, z, best)
                 if s > best:
                     best, at = s, z
         out[q], depth[q] = best, at
+        if best >= 0:
+            mix[q] = 1.0
+            continue
         # At the peak two outlines trade off: one is entered while the other is left.
         h = 2e-3 * reach
         g = np.zeros(n)
-        val = np.zeros(n)
-        for j in range(n):
-            if j == i or not active[j]:
-                continue
-            _world(P[i], A[i], f[i], cx[i], cy[i], pts[q, 0], pts[q, 1], at + h, X)
-            u, v = _pixel(P[j], A[j], f[j], cx[j], cy[j], X)
-            a = _sample(sdf[j], u, v, pad)
-            _world(P[i], A[i], f[i], cx[i], cy[i], pts[q, 0], pts[q, 1], at - h, X)
-            u, v = _pixel(P[j], A[j], f[j], cx[j], cy[j], X)
-            b = _sample(sdf[j], u, v, pad)
-            g[j], val[j] = (a - b) / (2 * h), 0.5 * (a + b)
-        j1, v1 = -1, 1e9
-        for j in range(n):
-            if j != i and active[j] and val[j] < v1:
-                j1, v1 = j, val[j]
+        val = np.full(n, 1e9)
+        for k in range(count):
+            j = order[k]
+            z = at + h
+            c = max(L[j, 4] + L[j, 5] * z, 1e-3)
+            up = _sample(sdf[j], f[j] * (L[j, 0] + L[j, 1] * z) / c + cx[j], f[j] * (L[j, 2] + L[j, 3] * z) / c + cy[j], pad)
+            z = at - h
+            c = max(L[j, 4] + L[j, 5] * z, 1e-3)
+            dn = _sample(sdf[j], f[j] * (L[j, 0] + L[j, 1] * z) / c + cx[j], f[j] * (L[j, 2] + L[j, 3] * z) / c + cy[j], pad)
+            g[j], val[j] = (up - dn) / (2 * h), 0.5 * (up + dn)
+        j1 = int(np.argmin(val))
         j2, v2 = -1, 1e9
-        for j in range(n):
-            if j != i and j != j1 and active[j] and g[j] * g[j1] < 0 and val[j] < v2:
+        for k in range(count):
+            j = order[k]
+            if j != j1 and g[j] * g[j1] < 0 and val[j] < v2:
                 j2, v2 = j, val[j]
         limit[q, 0] = j1
-        if j2 >= 0 and v2 < v1 + 1.5:
+        if j2 >= 0 and v2 < val[j1] + 1.5:
             limit[q, 1] = j2
             mix[q] = g[j2] / (g[j2] - g[j1])
         else:
@@ -232,7 +261,7 @@ def _jacobian(P, f, cx, cy, sdf, pad, pts, owner, depth, limit, mix, active):
     eps = np.array([2e-3, 2e-3, 2e-3, 0.5, 0.5, 2e-3])
     for q in prange(m):
         i = owner[q]
-        if not active[i] or limit[q, 0] < 0:
+        if not active[i] or limit[q, 0] < 0:      # already consistent: no pull
             continue
         X = np.zeros(3)
         B = np.zeros((3, 3))
