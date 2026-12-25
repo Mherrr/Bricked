@@ -147,6 +147,20 @@ def real_pieces(solid, axes, step, cams: Cameras, masks) -> np.ndarray:
     return keep[label]
 
 
+def explained(solid, axes, step, cams: Cameras, masks) -> np.ndarray:
+    """Share of each outline that the solid covers: near 1 when the photos agree."""
+    skin = np.argwhere(surface(solid))
+    pts = np.stack([axes[a][skin[:, a]] for a in range(3)], axis=1)
+    side = 320
+    scale = np.array([side / max(m.shape) for m in masks])
+    seen = _entry_heights(cams.matrices(), cams.f, pts, step, (side, side), scale) >= 0
+    out = np.zeros(len(masks))
+    for v, m in enumerate(masks):
+        small = cv2.resize(m, None, fx=scale[v], fy=scale[v], interpolation=cv2.INTER_AREA) >= 128
+        out[v] = (seen[v][:small.shape[0], :small.shape[1]] & small).sum() / max(small.sum(), 1)
+    return out
+
+
 def find_floor(solid, axes, step, cams: Cameras, masks) -> float:
     """Height of the surface the object stands on.
 

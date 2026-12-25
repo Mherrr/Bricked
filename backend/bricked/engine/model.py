@@ -136,17 +136,25 @@ def balance(bricks: np.ndarray) -> tuple[float, float]:
 
 
 def _slab(w: int, d: int, colour: int) -> np.ndarray:
-    """A ``w`` by ``d`` stand too big for one plate: two crossed layers of 8-wide plates."""
+    """A ``w`` by ``d`` stand too big for one plate: two layers of large plates.
+
+    Sides are multiples of 8. The second layer is shifted by half a plate both
+    ways, so each of its plates covers a corner where four lower ones meet.
+    """
     number = {(p["a"], p["b"]): i for i, p in enumerate(pieces()) if p["kind"] == "stand"}
+
+    def runs(length: int, first: int):
+        at, run = 0, first
+        while at < length:
+            run = min(run, length - at)
+            yield at, run
+            at, run = at + run, 16
+
     out = []
-    for y, (rows, length) in enumerate(((d // 8, w), (w // 8, d))):
-        for r in range(rows):
-            at = 0
-            while at < length:
-                run = 8 if (at == 0 and r % 2) or length - at < 16 else 16
-                x, z, a, b = (at, 8 * r, run, 8) if y == 0 else (8 * r, at, 8, run)
-                out.append((x, y, z, a, b, 1, colour, number[8, run]))
-                at += run
+    for y, first in ((0, 16), (1, 8)):
+        for x, a in runs(w, first):
+            for z, b in runs(d, first):
+                out.append((x, y, z, a, b, 1, colour, number[min(a, b), max(a, b)]))
     return np.array(out, np.int32)
 
 

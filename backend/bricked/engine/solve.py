@@ -21,6 +21,7 @@ MIN_VIEWS = 4
 LOW, HIGH = math.radians(12), math.radians(40)
 RING_GAP = math.radians(12)
 OUTLINE_POINTS = 160
+HOPELESS = 0.012        # outline error, as a share of the object, that no real set of photos reaches
 BLAME_FLOOR = 1.0       # working pixels; below this every photo agrees well enough
 DROP_GAIN = 0.65        # removing a photo has to cut the disagreement by a third
 
@@ -177,7 +178,7 @@ def solve(shots: list[Shot], masks: list[np.ndarray], turntable: bool = True, re
     miss = cal.view_miss(o, P, f, cams.cx, cams.cy, active)[active]
     extent = np.median([_box(m)[2] for m in framed]) * o.scale
     share = float(miss.mean() / extent)
-    if share > 0.04:
+    if share > HOPELESS:
         raise CaptureError("These photos don't fit together. Keep the object still, take them in order "
                            "around it, and keep all of it in the frame.")
     # Back from the shared square frame to each photo's own pixels.

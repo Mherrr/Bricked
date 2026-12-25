@@ -20,6 +20,7 @@ from .solve import MIN_VIEWS, CaptureError, solve
 SIZES = (10, 48)
 STYLES = ("bricks", "plates")
 BLURRED = 25.0
+ROUGH_FIT, ROUGH_COVER = 0.006, 0.98
 
 Progress = Callable[[str, float], None]
 
@@ -31,8 +32,14 @@ class Report:
     problems: dict[int, str] = field(default_factory=dict)      # photo position -> what was wrong
     used: list[int] = field(default_factory=list)
     fit: float = 0.0                # outline error as a share of the object's size
+    explained: float = 1.0          # share of the outlines the finished shape accounts for
     direction: int = 1
     direction_sure: bool = True
+
+    @property
+    def rough(self) -> bool:
+        """The photos only partly agree, so the model may be off."""
+        return self.fit > ROUGH_FIT or self.explained < ROUGH_COVER
 
 
 def reconstruct(shots: list[Shot], turntable: bool = True, progress: Progress = lambda stage, share: None,
@@ -72,6 +79,7 @@ def reconstruct(shots: list[Shot], turntable: bool = True, progress: Progress = 
         solid, axes, step, cams = carve.carve(found.cameras, outlines)
     except ValueError as e:
         raise CaptureError("These photos don't show one solid object from all sides. Try again on a plain background.") from e
+    report.explained = float(np.median(carve.explained(solid, axes, step, cams, outlines)))
     solid = carve.above(solid, axes, step, carve.find_floor(solid, axes, step, cams, outlines))
     progress("shape", 0.5)
     paint = colour.paint(solid, axes, step, cams, [shots[i].image for i in report.used], outlines)
