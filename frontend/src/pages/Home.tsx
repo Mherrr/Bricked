@@ -42,7 +42,7 @@ export default function Home() {
             <span className="n" aria-hidden="true">2</span>
             <div className="text">
               <h2>Pick a size</h2>
-              <p>From a palm-sized model of about 50 pieces to a shelf piece of a few thousand. Every piece is one LEGO still makes in that colour, and the model holds together in one part.</p>
+              <p>From a palm-sized model of about 50 pieces to a shelf piece of a few thousand. Every piece is one LEGO has sold in that colour since 2020, and the model holds together in one part.</p>
             </div>
             <img className="pic" src="/home/sizes.png" alt="The same cup at three sizes: 12, 20 and 32 studs tall" width={1200} height={620} loading="lazy" />
           </li>

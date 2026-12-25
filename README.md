@@ -12,9 +12,9 @@
 
 - **Guided camera.** Turn the object on a table, or walk around it and let the phone take the photos by itself. You can also use photos you already have, or a 3D scan.
 - **Works out the rest.** It finds the object, recovers where each photo was taken, notices bad photos and says what to fix.
-- **Models that hold together.** Every model comes out in one part, in piece and colour combinations LEGO has sold since 2020, and gets a stand if it would tip over.
+- **Models that hold together.** Every model comes out in one part, in piece and colour combinations LEGO has sold since 2020. Thick parts are hollow, which saves pieces, and it gets a stand if it would tip over.
 - **Any size, in seconds.** From 10 to 48 studs, in bricks or with thin plates for finer detail.
-- **Instructions.** Follow along in 3D on your phone, or print the PDF. Order parts with a BrickLink or Rebrickable file, or open the model in BrickLink Studio.
+- **Instructions.** Follow along in 3D on your phone, or print the PDF. Large overhanging parts are built on their own first, then joined on. Order parts with a BrickLink or Rebrickable file, or open the model in BrickLink Studio.
 - **Private by default.** Photos are deleted after 24 hours. A link shares one model, never the photos.
 
 ## How good is it?
@@ -25,10 +25,10 @@ Nineteen objects, sixteen photos each, the same photos for both versions:
 |---|---|---|
 | Recovered shape's overlap with the real object (IoU) | 0.42 | **0.80** |
 | Finished brick model's overlap, both 28 studs long | 0.41 | **0.72** |
-| Pieces it takes | 964 | **551** |
+| Pieces it takes | 964 | **549** |
 | Models that hold together in one piece | 0 of 19 | **19 of 19** |
 | Pieces LEGO has sold in that colour since 2020 | 60% | **100%** |
-| Colour difference from the real object (CIEDE2000) | 24.8 | **17.0** |
+| Colour difference from the real object (CIEDE2000) | 24.8 | **16.9** |
 | Photos to finished model, same computer, two CPU cores | 56 s | **31 s** |
 
 [How this was measured](docs/BENCHMARK.md) · [How it works](docs/HOW_IT_WORKS.md)

@@ -50,9 +50,12 @@ Each surface voxel is looked up in the photos that see it, weighted by how squar
 
 ## 6. Cells and colours: `engine/cells.py`
 
-The shape is resampled into cells of one stud by one brick, or one plate. Simply asking "is this cell half full?" loses chair legs and cup walls, so sheets and thin parts get their own rules, and separate parts are linked through the cells that hold the most material between them. The grid may stretch by up to 4% and slide to make flat faces land between bricks instead of halfway through a row.
+The shape is resampled into cells of one stud by one brick, or one plate. Simply asking "is this cell half full?" loses chair legs and cup walls, so sheets and thin parts get their own rules. A leaning straw can cross from one stud to the next without filling either, so parts that come apart are linked again through the cells that hold the most material between them. The grid may stretch by up to 4% and slide to make flat faces land between bricks instead of halfway through a row.
 
-There are 45 colours to choose from: the ones LEGO has put in at least two sets since 2020 as a 1×1 brick or plate. A small set is chosen for the whole model by adding the colour that helps most until another wouldn't be noticed, then reconsidering each choice. Differences are measured with CIEDE2000. Voxels that stand out from their surroundings count for more, which is how an eye smaller than a stud survives.
+There are 45 colours to choose from: the ones LEGO has put in at least two sets since 2020 as a 1×1 brick or plate. A small set is chosen for the whole model by adding the colour that helps most until another wouldn't be noticed, then reconsidering each choice. Differences are measured with CIEDE2000. Two rules keep it from looking noisy or dull:
+
+- **Specks.** A colour hardly different from one already chosen counts for less, and a cell that could be either goes to the more common colour. Warm light on a yellow duck doesn't leave orange specks.
+- **Eyes.** An eye that falls across two bricks would be outvoted in both. So a small spot that clearly stands out claims the cell that holds the most of it, or as many cells as it would fill.
 
 Last, thick parts are hollowed out, as brick sculptors do, because nobody can see the middle and it has to be bought too. Walls, floor and roof stay two studs thick, or three on large models. The roof of the hole steps inwards by one stud a layer, so every piece of it rests on the one below. This saves an eighth of the pieces at 20 studs, averaged over the benchmark, and half on a large, chunky model.
 
